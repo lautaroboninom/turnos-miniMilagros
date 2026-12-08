@@ -4,6 +4,7 @@ import { db, getFirestoreErrorMessage, logFirestoreError, OperationType } from '
 import { DEFAULT_EMPLOYEE_ID, DEFAULT_EMPLOYEE_NAME, type Appointment, type Employee, type Service } from '../types';
 import { getTodayDateKey, isValidDateKey, shiftDateKey } from '../lib/dates';
 import { DEFAULT_EMPLOYEE, withDefaultEmployee } from '../lib/employees';
+import { sortServices } from '../lib/services';
 
 /** Días hacia atrás que el panel trae de entrada (el resto se pide al navegar a esas fechas). */
 const DEFAULT_HISTORY_DAYS = 30;
@@ -91,10 +92,8 @@ export function useAdminData(enabled: boolean) {
     );
   }, [enabled, appointmentsSince, handleListenerError]);
 
-  const sortedServices = useMemo(
-    () => [...services].sort((a, b) => a.name.localeCompare(b.name, 'es')),
-    [services],
-  );
+  // En el orden elegido en el panel (el mismo de la web).
+  const sortedServices = useMemo(() => sortServices(services), [services]);
 
   return {
     services,

@@ -21,6 +21,8 @@ export interface Service {
   imageSourceType?: 'url' | 'upload';
   imageStoragePath?: string;
   imageUpdatedAt?: string;
+  /** Lugar en la lista (0 = primero), elegido arrastrando en el panel. Sin él, va al final por nombre. */
+  sortOrder?: number;
 }
 
 export interface Appointment {

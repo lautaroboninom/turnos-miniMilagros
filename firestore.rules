@@ -16,6 +16,7 @@ service cloud.firestore {
     //   - imageSourceType: string (optional) ['url', 'upload']
     //   - imageStoragePath: string (optional) - Ruta en Firebase Storage
     //   - imageUpdatedAt: string (optional)
+    //   - sortOrder: number (optional, ≥ 0) - Lugar en la lista (0 = primero)
     //
     // Collection: appointments (lectura pública, para calcular la disponibilidad)
     //   - serviceId, serviceName: string (required)
@@ -88,7 +89,7 @@ service cloud.firestore {
     // Validaciones
     // ===============================================================
     function isValidService(data) {
-      return hasOnlyAllowedFields(['name', 'durationMinutes', 'price', 'isActive', 'createdAt', 'employeeId', 'employeeName', 'imageUrl', 'imageSourceType', 'imageStoragePath', 'imageUpdatedAt']) &&
+      return hasOnlyAllowedFields(['name', 'durationMinutes', 'price', 'isActive', 'createdAt', 'employeeId', 'employeeName', 'imageUrl', 'imageSourceType', 'imageStoragePath', 'imageUpdatedAt', 'sortOrder']) &&
         data.name is string && data.name.size() > 0 && data.name.size() <= 100 &&
         data.durationMinutes is number && data.durationMinutes > 0 &&
         data.price is number && data.price >= 0 &&
@@ -98,7 +99,8 @@ service cloud.firestore {
         (!data.keys().hasAny(['imageUrl']) || (data.imageUrl is string && data.imageUrl.size() <= 2000)) &&
         (!data.keys().hasAny(['imageSourceType']) || data.imageSourceType in ['url', 'upload']) &&
         (!data.keys().hasAny(['imageStoragePath']) || (data.imageStoragePath is string && data.imageStoragePath.size() <= 300)) &&
-        (!data.keys().hasAny(['imageUpdatedAt']) || data.imageUpdatedAt is string);
+        (!data.keys().hasAny(['imageUpdatedAt']) || data.imageUpdatedAt is string) &&
+        (!data.keys().hasAny(['sortOrder']) || (data.sortOrder is number && data.sortOrder >= 0));
     }
 
     function isValidAppointment(data) {

@@ -18,6 +18,7 @@ import type { AdminData } from '../../hooks/useAdminData';
 import { DEFAULT_EMPLOYEE, getEmployeeIdWithFallback } from '../../lib/employees';
 import { parseLocalizedNumber, roundCurrency } from '../../lib/format';
 import { deleteStoredImage, uploadImage } from '../../lib/imageUpload';
+import { getNextSortOrder } from '../../lib/services';
 import {
   getImageFileError,
   getImageUploadErrorMessage,
@@ -193,7 +194,15 @@ export default function ServiceEditor({ open, onClose, service, data, settings }
             ? { imageUrl: image.url.trim(), imageSourceType: 'url' as const, imageUpdatedAt: now }
             : {};
 
-        await setDoc(serviceRef, { ...serviceData, ...imageFields, createdAt: now });
+        // Si ya se ordenaron los servicios, el nuevo va al final de la lista.
+        const sortOrder = getNextSortOrder(data.services);
+
+        await setDoc(serviceRef, {
+          ...serviceData,
+          ...imageFields,
+          ...(sortOrder === null ? {} : { sortOrder }),
+          createdAt: now,
+        });
       }
 
       toast.success(service ? 'Servicio actualizado.' : 'Servicio creado.');

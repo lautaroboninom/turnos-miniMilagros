@@ -6,6 +6,7 @@ import { Button, EmptyState, Notice, Skeleton } from '../components/ui';
 import { useStudioSettings } from '../context/StudioSettingsContext';
 import { db, logFirestoreError, OperationType } from '../firebase';
 import { formatCurrency, formatDuration } from '../lib/format';
+import { compareServices } from '../lib/services';
 import type { GalleryImage, Service } from '../types';
 
 const DEFAULT_GALLERY_ALT = 'Trabajo';
@@ -41,7 +42,8 @@ export default function Home() {
         snapshot.docs
           .map((item) => ({ id: item.id, ...item.data() } as Service))
           .filter((service) => service.isActive)
-          .sort((a, b) => a.name.localeCompare(b.name, 'es')),
+          // El orden que se eligió en el panel.
+          .sort(compareServices),
       );
       setStatus('ready');
     }, (error) => {

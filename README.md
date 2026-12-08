@@ -5,7 +5,7 @@ Web de reservas del estudio de belleza MiniMilagros.
 - **Parte pública**: servicios, galería "Nuestros trabajos" y reserva de turnos en tres pasos
   (fecha y hora → datos → confirmación). La reserva queda **pendiente** y se avisa al estudio por WhatsApp.
 - **Panel de gestión** (`/admin`): agenda de turnos, placa para compartir en historias,
-  servicios, empleadas y ajustes del estudio.
+  servicios (se ordenan arrastrándolos; la web los muestra en ese orden), empleadas y ajustes del estudio.
 
 Hecha con React 19, Vite, Tailwind CSS 4 y Firebase (Firestore, Auth y Storage). Se publica en Vercel.
 
@@ -60,7 +60,7 @@ en Firebase Authentication → Settings → User actions ("Enable create (sign-u
 
 | Colección | Qué guarda | Lectura |
 | --- | --- | --- |
-| `services` | Servicios, precio, duración, foto y empleada | Pública |
+| `services` | Servicios, precio, duración, foto, empleada y lugar en la lista (`sortOrder`) | Pública |
 | `appointments` | Turnos (fecha, horario, nombre, estado, seña) | Pública (para calcular horarios libres) |
 | `appointmentPrivate` | Teléfono y notas internas de cada turno (mismo ID) | Solo panel |
 | `employees` | Empleadas | Solo panel |
