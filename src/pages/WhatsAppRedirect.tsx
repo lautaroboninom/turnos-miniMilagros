@@ -1,16 +1,7 @@
 import { useEffect, useMemo } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import Layout from '../components/Layout';
-
-const normalizeWhatsAppPhone = (value: string) => value.replace(/\D/g, '');
-
-const buildWebWhatsAppUrl = (phone: string, text: string) => (
-  `https://wa.me/${phone}?text=${encodeURIComponent(text)}`
-);
-
-const buildAppWhatsAppUrl = (phone: string, text: string) => (
-  `whatsapp://send?phone=${phone}&text=${encodeURIComponent(text)}`
-);
+import { buildWhatsAppAppUrl, buildWhatsAppWebUrl, isValidWhatsAppPhone, normalizeWhatsAppPhone } from '../lib/whatsapp';
 
 export default function WhatsAppRedirect() {
   const location = useLocation();
@@ -20,18 +11,20 @@ export default function WhatsAppRedirect() {
     const search = new URLSearchParams(location.search);
     const nextPhone = normalizeWhatsAppPhone(search.get('phone') ?? '');
     const nextText = search.get('text') ?? '';
+    const canOpen = isValidWhatsAppPhone(nextPhone) && nextText.length > 0;
 
     return {
-      phone: nextPhone,
-      text: nextText,
-      appUrl: nextPhone && nextText ? buildAppWhatsAppUrl(nextPhone, nextText) : '',
-      webUrl: nextPhone && nextText ? buildWebWhatsAppUrl(nextPhone, nextText) : '',
+      phone: canOpen ? nextPhone : '',
+      text: canOpen ? nextText : '',
+      appUrl: canOpen ? buildWhatsAppAppUrl(nextPhone, nextText) : '',
+      webUrl: canOpen ? buildWhatsAppWebUrl(nextPhone, nextText) : '',
     };
   }, [location.search]);
 
   useEffect(() => {
-    if (!appUrl || !webUrl) return;
+    if (!appUrl || !webUrl) return undefined;
 
+    // Primero se intenta abrir la app; si la página sigue visible, se usa wa.me.
     const fallbackTimer = window.setTimeout(() => {
       window.location.replace(webUrl);
     }, 900);
@@ -63,9 +56,9 @@ export default function WhatsAppRedirect() {
   return (
     <Layout>
       <div className="mx-auto max-w-lg rounded-[20px] border border-primary-container bg-background p-6 text-center shadow-sm">
-        <h1 className="mb-3 text-2xl font-serif text-primary">Abriendo WhatsApp</h1>
+        <h1 className="mb-3 font-serif text-2xl text-primary">Abriendo WhatsApp</h1>
         <p className="mb-6 text-sm text-on-surface-variant">
-          Estamos preparando el mensaje para enviar a la duena con la informacion de la reserva.
+          Tu turno quedó registrado. Enviá el mensaje de WhatsApp para que te lo confirmemos.
         </p>
 
         {phone && text ? (
@@ -87,7 +80,7 @@ export default function WhatsAppRedirect() {
         ) : (
           <div className="space-y-3">
             <p className="rounded-xl border border-error-container bg-error-container px-4 py-3 text-sm text-error">
-              Falta la informacion necesaria para abrir WhatsApp.
+              Falta la información necesaria para abrir WhatsApp.
             </p>
             <button
               type="button"

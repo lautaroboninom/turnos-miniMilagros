@@ -2,71 +2,64 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     // ===============================================================
-    // Assumed Data Model
+    // Modelo de datos
     // ===============================================================
-    // Collection: services
-    // Document ID: string (e.g. valid random ID or name-based)
-    // Fields:
-    //   - name: string (required) - Name of service
-    //   - durationMinutes: number (required) - Service duration in minutes
-    //   - price: number (required) - Price in ARS
-    //   - isActive: bool (required) - Whether the service is currently offered
-    //   - createdAt: timestamp (required)
-    //   - employeeId: string (optional) - Assigned employee ID
-    //   - employeeName: string (optional) - Assigned employee name snapshot
-    //   - imageUrl: string (optional) - Public image URL
+    // Collection: services (lectura pública)
+    //   - name: string (required) - Nombre del servicio (≤ 100)
+    //   - durationMinutes: number (required) - Duración en minutos (> 0)
+    //   - price: number (required) - Precio en ARS (≥ 0)
+    //   - isActive: bool (required) - Si se puede reservar
+    //   - createdAt: string (required) ISO 8601
+    //   - employeeId: string (optional) - ID de la empleada asignada
+    //   - employeeName: string (optional) - Copia del nombre de la empleada
+    //   - imageUrl: string (optional) - URL pública de la imagen
     //   - imageSourceType: string (optional) ['url', 'upload']
-    //   - imageStoragePath: string (optional) - Firebase Storage path
+    //   - imageStoragePath: string (optional) - Ruta en Firebase Storage
     //   - imageUpdatedAt: string (optional)
     //
-    // Collection: appointments
-    // Document ID: string
-    // Fields:
-    //   - serviceId: string (required)
-    //   - serviceName: string (required)
-    //   - durationMinutes: number (required)
-    //   - price: number (required)
+    // Collection: appointments (lectura pública, para calcular la disponibilidad)
+    //   - serviceId, serviceName: string (required)
+    //   - durationMinutes, price, depositAmount: number (required) - Valores al momento de reservar
     //   - date: string (required) YYYY-MM-DD
-    //   - startTime: string (required) HH:mm
-    //   - endTime: string (required) HH:mm
-    //   - clientFirstName: string (required)
-    //   - clientLastName: string (required)
+    //   - startTime, endTime: string (required) HH:mm
+    //   - clientFirstName, clientLastName: string (required, ≤ 50)
     //   - status: string (required) ['pending', 'confirmed', 'cancelled']
-    //   - depositAmount: number (required)
-    //   - createdAt: timestamp (required)
-    //   - employeeId: string (optional) - Assigned employee ID
-    //   - employeeName: string (optional) - Assigned employee name snapshot
+    //   - createdAt: string (required) ISO 8601
+    //   - employeeId, employeeName: string (optional)
     //
-    // Collection: employees
-    // Document ID: string
-    // Fields:
-    //   - name: string (required)
-    //   - createdAt: string (required)
-    //   - updatedAt: string (required)
+    // Collection: appointmentPrivate (solo admin; mismo ID que el turno)
+    //   - clientPhone: string (optional) - Solo números, con código de país
+    //   - notes: string (optional, ≤ 1000) - Notas internas
+    //   - createdAt, updatedAt: string (optional) ISO 8601
     //
-    // Collection: settings
-    // Document ID: 'global'
-    // Fields:
-    //   - depositAmount: number (required)
-    //   - galleryImages: list (required) [{src, alt}]
-    //   - shareSlotTimes: list (optional) ['08:00', '10:00', ...]
-    //   - availabilityStartTime: string (optional) HH:mm
-    //   - availabilityEndTime: string (optional) HH:mm
+    // Collection: employees (solo admin)
+    //   - name: string (required, ≤ 80)
+    //   - createdAt, updatedAt: string (required)
+    //
+    // Collection: settings, documento 'global' (lectura pública)
+    //   - depositAmount: number (required) - Seña sugerida (0 = no se muestra)
+    //   - galleryImages: list (required, 0 a 20) [{src, alt}] - "Nuestros trabajos"
+    //   - shareSlotTimes: list (optional, 1 a 8) ['08:00', ...] - Horarios de la placa
+    //   - availabilityStartTime, availabilityEndTime: string (optional) HH:mm
     //   - shareBackgroundImageUrl: string (optional)
     //   - shareBackgroundImageSourceType: string (optional) ['library', 'url', 'upload']
     //   - shareBackgroundImageStoragePath: string (optional)
-    //   - shareBackgroundOverlayOpacity: number (optional)
+    //   - shareBackgroundOverlayOpacity: number (optional, 0 a 70)
+    //   - whatsappPhone: string (optional) - WhatsApp que recibe las reservas
+    //   - depositAlias: string (optional, ≤ 60) - Alias para transferir la seña
     //   - updatedAt: string (required)
     // ===============================================================
-    
+
     // ===============================================================
-    // Helper Functions
+    // Helpers
     // ===============================================================
     function isAuthenticated() {
       return request.auth != null;
     }
-    
-    // Only the designated admin emails can access the backoffice.
+
+    // Solo estos emails entran al panel de gestión.
+    // Mantener sincronizado con src/lib/adminAuth.ts y storage.rules.
+    // Importante: desactivar el registro de cuentas nuevas en Firebase Authentication.
     function isAdmin() {
       return isAuthenticated()
         && (
@@ -74,17 +67,25 @@ service cloud.firestore {
           || request.auth.token.email == 'lautaroboninom@gmail.com'
         );
     }
-    
-    function hasRequiredFields(fields) {
-      return request.resource.data.keys().hasAll(fields);
-    }
-    
+
     function hasOnlyAllowedFields(fields) {
       return request.resource.data.keys().hasOnly(fields);
     }
-    
+
+    function isValidTimeValue(value) {
+      return value is string && value.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$');
+    }
+
+    function isValidDateKey(value) {
+      return value is string && value.matches('^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$');
+    }
+
+    function isValidPhone(value) {
+      return value is string && value.matches('^[0-9]{8,15}$');
+    }
+
     // ===============================================================
-    // Domain Validators
+    // Validaciones
     // ===============================================================
     function isValidService(data) {
       return hasOnlyAllowedFields(['name', 'durationMinutes', 'price', 'isActive', 'createdAt', 'employeeId', 'employeeName', 'imageUrl', 'imageSourceType', 'imageStoragePath', 'imageUpdatedAt']) &&
@@ -97,7 +98,7 @@ service cloud.firestore {
         (!data.keys().hasAny(['imageUrl']) || (data.imageUrl is string && data.imageUrl.size() <= 2000)) &&
         (!data.keys().hasAny(['imageSourceType']) || data.imageSourceType in ['url', 'upload']) &&
         (!data.keys().hasAny(['imageStoragePath']) || (data.imageStoragePath is string && data.imageStoragePath.size() <= 300)) &&
-        (!data.keys().hasAny(['imageUpdatedAt']) || data.imageUpdatedAt is string); // createdAt might be server timestamp, usually handled natively
+        (!data.keys().hasAny(['imageUpdatedAt']) || data.imageUpdatedAt is string);
     }
 
     function isValidAppointment(data) {
@@ -117,15 +118,36 @@ service cloud.firestore {
         data.depositAmount is number && data.depositAmount >= 0;
     }
 
+    // Al crear se valida el formato completo. Al actualizar se mantiene la validación
+    // anterior para no trabar turnos viejos.
+    function isValidNewAppointment(data) {
+      return isValidAppointment(data) &&
+        isValidDateKey(data.date) &&
+        isValidTimeValue(data.startTime) &&
+        isValidTimeValue(data.endTime) &&
+        data.startTime < data.endTime &&
+        data.createdAt is string && data.createdAt.size() <= 40;
+    }
+
+    function isValidAppointmentPrivate(data) {
+      return data.keys().hasOnly(['clientPhone', 'notes', 'createdAt', 'updatedAt']) &&
+        (!data.keys().hasAny(['clientPhone']) || data.clientPhone == '' || isValidPhone(data.clientPhone)) &&
+        (!data.keys().hasAny(['notes']) || (data.notes is string && data.notes.size() <= 1000)) &&
+        (!data.keys().hasAny(['createdAt']) || data.createdAt is string) &&
+        (!data.keys().hasAny(['updatedAt']) || data.updatedAt is string);
+    }
+
+    function isValidPublicAppointmentPrivate(data) {
+      return data.keys().hasOnly(['clientPhone', 'createdAt']) &&
+        isValidPhone(data.clientPhone) &&
+        data.createdAt is string && data.createdAt.size() <= 40;
+    }
+
     function isValidEmployee(data) {
       return data.keys().hasOnly(['name', 'createdAt', 'updatedAt']) &&
         data.name is string && data.name.size() > 0 && data.name.size() <= 80 &&
         data.createdAt is string &&
         data.updatedAt is string;
-    }
-
-    function isValidTimeValue(value) {
-      return value is string && value.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$');
     }
 
     function isValidSettings(data) {
@@ -139,12 +161,13 @@ service cloud.firestore {
           'shareBackgroundImageSourceType',
           'shareBackgroundImageStoragePath',
           'shareBackgroundOverlayOpacity',
+          'whatsappPhone',
+          'depositAlias',
           'updatedAt'
         ]) &&
         data.depositAmount is number && data.depositAmount >= 0 &&
         data.updatedAt is string &&
         data.galleryImages is list &&
-        data.galleryImages.size() > 0 &&
         data.galleryImages.size() <= 20 &&
         (!data.keys().hasAny(['shareSlotTimes']) || (
           data.shareSlotTimes is list &&
@@ -168,29 +191,45 @@ service cloud.firestore {
           data.shareBackgroundOverlayOpacity is number &&
           data.shareBackgroundOverlayOpacity >= 0 &&
           data.shareBackgroundOverlayOpacity <= 70
+        )) &&
+        (!data.keys().hasAny(['whatsappPhone']) || isValidPhone(data.whatsappPhone)) &&
+        (!data.keys().hasAny(['depositAlias']) || (
+          data.depositAlias is string &&
+          data.depositAlias.size() <= 60
         ));
     }
-    
+
     // ===============================================================
-    // Rules
+    // Reglas
     // ===============================================================
     match /services/{serviceId} {
-      // Anyone can see active services
-      // Using simple read as public allows listing for the booking page
-      allow read: if true; 
+      // Lectura pública para listar los servicios en la web.
+      allow read: if true;
       allow create: if isAdmin() && isValidService(request.resource.data);
       allow update: if isAdmin() && isValidService(request.resource.data);
       allow delete: if isAdmin();
     }
-    
+
     match /appointments/{appointmentId} {
-      // Public can read to check availability (need to query by date/time)
-      // Public can only create appointments.
+      // Lectura pública para calcular los horarios libres.
       allow read: if true;
-      // Allow unauthenticated creation so users don't have to log in to book
-      allow create: if isValidAppointment(request.resource.data) && request.resource.data.status == 'pending';
-      // Admin can update/cancel/view all appointments
+      // Cualquiera puede reservar (queda pendiente); el admin puede cargar turnos con cualquier estado.
+      allow create: if isValidNewAppointment(request.resource.data)
+        && (request.resource.data.status == 'pending' || isAdmin());
       allow update: if isAdmin() && isValidAppointment(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    match /appointmentPrivate/{appointmentId} {
+      // Datos de contacto de la clienta: no tienen lectura pública.
+      allow read: if isAdmin();
+      // Desde la reserva pública solo se puede agregar el teléfono de un turno existente.
+      allow create: if (isAdmin() && isValidAppointmentPrivate(request.resource.data))
+        || (
+          isValidPublicAppointmentPrivate(request.resource.data)
+          && exists(/databases/$(database)/documents/appointments/$(appointmentId))
+        );
+      allow update: if isAdmin() && isValidAppointmentPrivate(request.resource.data);
       allow delete: if isAdmin();
     }
 
@@ -200,9 +239,9 @@ service cloud.firestore {
       allow update: if isAdmin() && isValidEmployee(request.resource.data);
       allow delete: if isAdmin() && employeeId != "milagros";
     }
-    
+
     match /settings/{docId} {
-      // Public can read settings (e.g. to know deposit amount)
+      // Lectura pública (seña, WhatsApp, galería, horario).
       allow read: if docId == 'global';
       allow write: if isAdmin() && docId == 'global' && isValidSettings(request.resource.data);
     }

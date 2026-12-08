@@ -59,4 +59,8 @@ export interface StudioSettings {
   shareBackgroundImageSourceType?: ShareBackgroundImageSourceType;
   shareBackgroundImageStoragePath?: string;
   shareBackgroundOverlayOpacity?: number;
+  /** WhatsApp del estudio, solo números con código de país (ej. 5491112345678). */
+  whatsappPhone?: string;
+  /** Alias para transferir la seña. */
+  depositAlias?: string;
 }

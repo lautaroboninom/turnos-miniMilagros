@@ -1,70 +1,78 @@
-﻿import { useState, useEffect, useRef, type FormEvent } from 'react';
+import { useState, useEffect, useRef, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
+import type { User } from 'firebase/auth';
+import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, setDoc, getDoc } from 'firebase/firestore';
+import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import Layout from '../components/Layout';
 import ShareWeekPreview from '../components/ShareWeekPreview';
 import {
   completeGoogleRedirectLogin,
   db,
   auth,
+  getFirestoreErrorMessage,
   hasPendingGoogleRedirectLogin,
+  logFirestoreError,
   storage,
   loginWithEmail,
   loginWithGoogle,
   logout,
-  handleFirestoreError,
   OperationType,
 } from '../firebase';
-import { collection, query, onSnapshot, addDoc, updateDoc, deleteDoc, doc, setDoc, getDoc } from 'firebase/firestore';
-import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import {
   DEFAULT_EMPLOYEE_ID,
   DEFAULT_EMPLOYEE_NAME,
-  Service,
-  Appointment,
-  Employee,
-  GalleryImage,
-  ShareBackgroundImageSourceType,
-  StudioSettings,
+  type Service,
+  type Appointment,
+  type Employee,
+  type GalleryImage,
+  type ShareBackgroundImageSourceType,
 } from '../types';
 import {
-  BUSINESS_END_TIME,
-  BUSINESS_START_TIME,
-  getTimeValueMinutes,
+  addMinutesToTime,
+  findOverlappingAppointment,
   isBusinessDay,
   isValidTimeValue,
   normalizeShareSlotTimes,
-  SHARE_SLOT_TIMES,
+  slotFitsWithinAvailabilityWindow,
 } from '../lib/availability';
+import { ADMIN_ACCESS_ERROR_CODE, ADMIN_ACCESS_ERROR_MESSAGE, isAdminUser } from '../lib/adminAuth';
 import {
-  ADMIN_EMAILS_LABEL,
-  ADMIN_ACCESS_ERROR_CODE,
-  ADMIN_ACCESS_ERROR_MESSAGE,
-  PRIMARY_ADMIN_EMAIL,
-  isAdminUser,
-} from '../lib/adminAuth';
-import {
-  DEFAULT_GALLERY_IMAGES,
-  buildShareSettingsCompatPayload,
-  getShareSettingsValidationMessage,
+  getAvailabilityWindow,
+  getContactWhatsAppPhone,
+  MAX_DEPOSIT_ALIAS_LENGTH,
+  MAX_GALLERY_IMAGES,
   normalizeShareBackgroundOverlayOpacity,
-  normalizeStudioSettings,
 } from '../lib/studioSettings';
+import { formatDateKeyShort, getTodayDateKey, isValidDateKey, parseDateKey, shiftDateKey } from '../lib/dates';
+import {
+  DEFAULT_EMPLOYEE,
+  getEmployeeIdWithFallback,
+  getEmployeeNameWithFallback,
+  normalizeEmployeeName,
+  resolveEmployeeName,
+  withDefaultEmployee,
+} from '../lib/employees';
+import { formatCurrency, formatDuration, parseLocalizedNumber, roundCurrency } from '../lib/format';
+import {
+  getDefaultImageAlt,
+  getFileBaseName,
+  getFileExtension,
+  getImageFileError,
+  getImageUploadErrorMessage,
+  IMAGE_ACCEPT,
+  isValidHttpUrl,
+  makeSafePathSegment,
+} from '../lib/images';
+import { buildWhatsAppWebUrl } from '../lib/whatsapp';
+import { useSettingsAutosave, type SettingsAutosaveStatus } from '../hooks/useSettingsAutosave';
 import firebaseConfig from '../../firebase-applet-config.json';
-import { addDays, addMinutes, format, isValid, parse } from 'date-fns';
-
-const DEFAULT_EMPLOYEE: Employee = {
-  id: DEFAULT_EMPLOYEE_ID,
-  name: DEFAULT_EMPLOYEE_NAME,
-  createdAt: '',
-  updatedAt: '',
-};
 
 const ADMIN_TABS = [
   { id: 'turnos', label: 'Turnos' },
   { id: 'compartir', label: 'Compartir' },
   { id: 'servicios', label: 'Servicios' },
   { id: 'empleadas', label: 'Empleadas' },
-  { id: 'config', label: 'Configuracion' },
+  { id: 'config', label: 'Configuración' },
 ] as const;
 
 type AdminTabId = typeof ADMIN_TABS[number]['id'];
@@ -92,46 +100,83 @@ type EditingAppointmentDraft = {
   status: Appointment['status'];
 };
 
-const MAX_IMAGE_SIZE = 5 * 1024 * 1024;
-const ALLOWED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const APPOINTMENT_STATUS_LABELS: Record<Appointment['status'], string> = {
   pending: 'Pendiente',
   confirmed: 'Confirmado',
   cancelled: 'Cancelado',
 };
 
-const normalizeEmployeeName = (value: string) => value.trim().replace(/\s+/g, ' ');
+const MAX_SERVICE_NAME_LENGTH = 100;
+const MAX_CLIENT_NAME_LENGTH = 50;
+const MAX_EMPLOYEE_NAME_LENGTH = 80;
 
-const getEmployeeIdWithFallback = (source?: Pick<Service, 'employeeId'> | Pick<Appointment, 'employeeId'> | null) => {
-  const employeeId = source?.employeeId?.trim();
-  return employeeId || DEFAULT_EMPLOYEE_ID;
+const BASE_SERVICES = [
+  { name: 'Esmaltado', durationMinutes: 35, price: 5000 },
+  { name: 'Kapping', durationMinutes: 60, price: 7000 },
+  { name: 'Esculpidas básicas', durationMinutes: 90, price: 10000 },
+  { name: 'Full set', durationMinutes: 120, price: 15000 },
+  { name: 'Depilación definitiva', durationMinutes: 30, price: 4000 },
+  { name: 'Full cejas', durationMinutes: 60, price: 6000 },
+  { name: 'Lifting de pestañas', durationMinutes: 60, price: 8000 },
+  { name: 'Belleza de pies', durationMinutes: 60, price: 7500 },
+  { name: 'Tratamientos capilares', durationMinutes: 90, price: 12000 },
+  { name: 'Hidra lips', durationMinutes: 45, price: 9000 },
+];
+
+const AUTOSAVE_STATUS_LABELS: Record<SettingsAutosaveStatus, string> = {
+  loading: 'Cargando ajustes...',
+  idle: 'Los cambios se guardan solos.',
+  pending: 'Cambios sin guardar...',
+  saving: 'Guardando...',
+  saved: 'Guardado ✓',
+  invalid: 'Hay datos para revisar. Los cambios se guardan cuando estén corregidos:',
+  error: 'No se pudieron guardar los cambios.',
 };
 
-const getEmployeeNameWithFallback = (source?: Pick<Service, 'employeeName'> | Pick<Appointment, 'employeeName'> | null) => {
-  const employeeName = source?.employeeName?.trim();
-  return employeeName || DEFAULT_EMPLOYEE_NAME;
-};
+function AutosaveStatusBar({
+  status,
+  errorMessage,
+  errors,
+  onRetry,
+}: {
+  status: SettingsAutosaveStatus;
+  errorMessage: string;
+  errors: string[];
+  onRetry: () => void;
+}) {
+  const isProblem = status === 'error' || status === 'invalid';
 
-const withDefaultEmployee = (sourceEmployees: Employee[]) => {
-  const byId = new Map<string, Employee>();
-  byId.set(DEFAULT_EMPLOYEE_ID, DEFAULT_EMPLOYEE);
-
-  sourceEmployees.forEach((employee) => {
-    const name = normalizeEmployeeName(employee.name || '');
-    if (!name) return;
-
-    byId.set(employee.id, {
-      ...employee,
-      name: employee.id === DEFAULT_EMPLOYEE_ID ? DEFAULT_EMPLOYEE_NAME : name,
-    });
-  });
-
-  return Array.from(byId.values()).sort((a, b) => {
-    if (a.id === DEFAULT_EMPLOYEE_ID) return -1;
-    if (b.id === DEFAULT_EMPLOYEE_ID) return 1;
-    return a.name.localeCompare(b.name);
-  });
-};
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className={`rounded-xl border px-4 py-3 text-sm ${isProblem ? 'border-error-container bg-error-container text-error' : 'border-outline-variant bg-white text-on-surface-variant'}`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <span className={status === 'saved' ? 'font-medium text-primary' : undefined}>
+          {AUTOSAVE_STATUS_LABELS[status]}
+          {status === 'error' && errorMessage ? ` ${errorMessage}` : ''}
+        </span>
+        {status === 'error' && (
+          <button
+            type="button"
+            onClick={onRetry}
+            className="rounded-lg border border-current px-3 py-1 text-xs font-medium"
+          >
+            Reintentar
+          </button>
+        )}
+      </div>
+      {status === 'invalid' && errors.length > 0 && (
+        <ul className="mt-2 list-disc space-y-1 pl-5">
+          {errors.map((error) => (
+            <li key={error}>{error}</li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
 
 const toEditingService = (service?: Service): EditingService => ({
   ...(service || {}),
@@ -152,103 +197,13 @@ const toEditingAppointmentDraft = (appointment: Appointment): EditingAppointment
   status: appointment.status,
 });
 
-const getTodayDateKey = () => format(new Date(), 'yyyy-MM-dd');
-
-const parseDateKey = (value: string) => parse(value, 'yyyy-MM-dd', new Date());
-
-const isValidDateKey = (value: string) => {
-  if (!value) return false;
-
-  const parsed = parseDateKey(value);
-  return isValid(parsed) && format(parsed, 'yyyy-MM-dd') === value;
-};
-
-const formatDateKeyLabel = (value: string) => (
-  isValidDateKey(value) ? format(parseDateKey(value), 'dd/MM/yyyy') : value
-);
-
-const shiftDateKey = (value: string, amount: number) => {
-  const baseDate = isValidDateKey(value) ? parseDateKey(value) : new Date();
-  return format(addDays(baseDate, amount), 'yyyy-MM-dd');
-};
-
-const parseLocalizedNumber = (value?: string) => {
-  const trimmed = (value || '').trim().replace(/\s+/g, '');
-  if (!trimmed) return null;
-
-  const lastComma = trimmed.lastIndexOf(',');
-  const lastDot = trimmed.lastIndexOf('.');
-  let normalized = trimmed;
-
-  if (lastComma >= 0 && lastDot >= 0) {
-    normalized = lastComma > lastDot
-      ? trimmed.replace(/\./g, '').replace(',', '.')
-      : trimmed.replace(/,/g, '');
-  } else if (lastComma >= 0) {
-    normalized = trimmed.replace(',', '.');
-  }
-
-  const parsed = Number(normalized);
-  return Number.isFinite(parsed) ? parsed : null;
-};
-
-const roundCurrency = (value: number) => Math.round(value * 100) / 100;
-
 const getInitialImageDraft = (service: Service): ServiceImageDraft => ({
   mode: service.imageSourceType === 'upload' ? 'upload' : 'url',
   url: service.imageUrl || '',
   file: null,
 });
 
-const isValidHttpUrl = (value: string) => {
-  try {
-    const url = new URL(value);
-    return url.protocol === 'http:' || url.protocol === 'https:';
-  } catch {
-    return false;
-  }
-};
-
-const getFileExtension = (file: File) => {
-  const fromName = file.name.split('.').pop()?.toLowerCase();
-  if (fromName && ['jpg', 'jpeg', 'png', 'webp'].includes(fromName)) return fromName;
-  if (file.type === 'image/png') return 'png';
-  if (file.type === 'image/webp') return 'webp';
-  return 'jpg';
-};
-
-const makeSafePathSegment = (value: string) => (
-  value
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 40) || 'servicio'
-);
-
-const getSettingsSaveErrorMessage = (error: any) => {
-  if (error?.code === 'permission-denied') {
-    return 'No tenes permisos para guardar. Si estas editando Compartir, falta desplegar las reglas nuevas de Firestore.';
-  }
-
-  if (error?.code === 'unavailable') {
-    return 'Firebase no esta disponible ahora. Revisa la conexion e intenta de nuevo.';
-  }
-
-  return 'No se pudo guardar la configuracion. Revisa la conexion e intenta de nuevo.';
-};
-
-const buildConfigSettingsPayload = (source: StudioSettings): Pick<StudioSettings, 'depositAmount' | 'galleryImages' | 'shareSlotTimes' | 'updatedAt'> => {
-  const normalized = normalizeStudioSettings(source);
-
-  return {
-    depositAmount: normalized.depositAmount,
-    galleryImages: normalized.galleryImages,
-    shareSlotTimes: normalized.shareSlotTimes,
-    updatedAt: new Date().toISOString(),
-  };
-};
+const pluralize = (count: number, singular: string, plural: string) => `${count} ${count === 1 ? singular : plural}`;
 
 const getAuthErrorCode = (error: any) => {
   if (typeof error?.code === 'string') {
@@ -267,12 +222,12 @@ const getAuthErrorMessage = (error: any) => {
     ? error.message.replace(/^Firebase:\s*/i, '').replace(/\.$/, '')
     : '';
 
-  if (errorMessage.includes('CONFIGURATION_NOT_FOUND')) {
-    return "Google Sign-In no esta configurado en Firebase Authentication. Habilita el proveedor Google.";
+  if (errorMessage.includes('CONFIGURATION_NOT_FOUND') || errorCode === 'auth/configuration-not-found') {
+    return 'El ingreso con Google no está configurado en Firebase Authentication. Habilitá el proveedor Google.';
   }
 
   if (!errorCode) {
-    return 'No se pudo ingresar. Revisa la conexion e intenta nuevamente.';
+    return 'No se pudo ingresar. Revisá la conexión e intentá de nuevo.';
   }
 
   if (errorCode === ADMIN_ACCESS_ERROR_CODE) {
@@ -280,19 +235,15 @@ const getAuthErrorMessage = (error: any) => {
   }
 
   if (errorCode === 'auth/invalid-credential' || errorCode === 'auth/user-not-found' || errorCode === 'auth/wrong-password') {
-    return 'Email o contrasena incorrectos. Revisa los datos o restablece la clave desde Firebase Authentication.';
+    return 'Email o contraseña incorrectos. Revisá los datos e intentá de nuevo.';
   }
 
   if (errorCode === 'auth/operation-not-allowed') {
-    return "Para ingresar, habilita los proveedores 'Google' y/o 'Correo electronico/Contrasena' en Firebase Authentication.";
-  }
-
-  if (errorCode === 'auth/configuration-not-found') {
-    return "Google Sign-In no esta configurado en Firebase Authentication. Habilita el proveedor Google.";
+    return "Para ingresar, habilitá los proveedores 'Google' y/o 'Correo electrónico/Contraseña' en Firebase Authentication.";
   }
 
   if (errorCode === 'auth/too-many-requests') {
-    return 'Firebase bloqueo temporalmente los intentos de ingreso. Espera unos minutos y proba de nuevo.';
+    return 'Se bloquearon temporalmente los intentos de ingreso. Esperá unos minutos y probá de nuevo.';
   }
 
   if (errorCode === 'auth/user-disabled') {
@@ -300,28 +251,28 @@ const getAuthErrorMessage = (error: any) => {
   }
 
   if (errorCode === 'auth/network-request-failed') {
-    return 'Firebase no pudo conectarse. Revisa internet, VPN o bloqueadores del navegador e intenta de nuevo.';
+    return 'No se pudo conectar. Revisá internet, VPN o bloqueadores del navegador e intentá de nuevo.';
   }
 
   if (errorCode === 'auth/unauthorized-domain') {
     const currentDomain = typeof window !== 'undefined' ? window.location.hostname : 'este dominio';
-    return `Google no esta autorizado para ${currentDomain}. En Firebase project ${firebaseConfig.projectId}, agrega exactamente ${currentDomain} en Authentication > Settings > Authorized domains.`;
+    return `Google no está autorizado para ${currentDomain}. En el proyecto de Firebase ${firebaseConfig.projectId}, agregá ${currentDomain} en Authentication > Settings > Authorized domains.`;
   }
 
   if (errorCode === 'auth/invalid-api-key') {
-    return 'La configuracion de Firebase Auth es invalida. Revisa la apiKey del proyecto.';
+    return 'La configuración de Firebase Auth es inválida. Revisá la apiKey del proyecto.';
   }
 
   if (errorCode === 'auth/web-storage-unsupported') {
-    return 'Este navegador bloquea el almacenamiento necesario para iniciar sesion. Proba en Chrome, Safari o Edge normal.';
+    return 'Este navegador bloquea el almacenamiento necesario para iniciar sesión. Probá en Chrome, Safari o Edge.';
   }
 
   if (errorCode === 'auth/popup-blocked') {
-    return 'El navegador bloqueo la ventana emergente de Google. Habilitala e intenta de nuevo.';
+    return 'El navegador bloqueó la ventana de Google. Habilitala e intentá de nuevo.';
   }
 
   if (errorCode === 'auth/cancelled-popup-request') {
-    return 'Ya hay un intento de ingreso con Google en curso.';
+    return 'Ya hay un ingreso con Google en curso.';
   }
 
   if (errorCode === 'auth/popup-closed-by-user') {
@@ -329,42 +280,36 @@ const getAuthErrorMessage = (error: any) => {
   }
 
   if (errorCode === 'auth/operation-not-supported-in-this-environment') {
-    return 'Este navegador no permite abrir Google Sign-In con ventana emergente. Se intento usar redireccion en su lugar.';
+    return 'Este navegador no permite abrir la ventana de Google. Probá de nuevo para ingresar con redirección.';
   }
 
   if (readableErrorMessage) {
     return `No se pudo ingresar: ${readableErrorMessage}`;
   }
 
-  return 'No se pudo ingresar. Revisa la conexion e intenta nuevamente.';
+  return 'No se pudo ingresar. Revisá la conexión e intentá de nuevo.';
 };
 
 export default function Admin() {
   const navigate = useNavigate();
   const tabBarRef = useRef<HTMLDivElement | null>(null);
-  const [user, setUser] = useState(auth.currentUser);
+  const [user, setUser] = useState<User | null>(auth.currentUser);
+  const [authReady, setAuthReady] = useState(() => auth.currentUser !== null);
   const [services, setServices] = useState<Service[]>([]);
+  const [servicesLoaded, setServicesLoaded] = useState(false);
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [employees, setEmployees] = useState<Employee[]>([DEFAULT_EMPLOYEE]);
-  const [settings, setSettings] = useState<StudioSettings>(normalizeStudioSettings({
-    depositAmount: 0,
-    updatedAt: new Date().toISOString(),
-    galleryImages: DEFAULT_GALLERY_IMAGES,
-    shareSlotTimes: [...SHARE_SLOT_TIMES],
-  }));
+  const [dataError, setDataError] = useState('');
   const [tab, setTab] = useState<AdminTabId>('turnos');
-  const [email, setEmail] = useState(PRIMARY_ADMIN_EMAIL);
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [authError, setAuthError] = useState('');
   const [authLoading, setAuthLoading] = useState<'email' | 'google' | null>(null);
-  const [uploadingGalleryIndex, setUploadingGalleryIndex] = useState<number | null>(null);
+  const [galleryUploading, setGalleryUploading] = useState(false);
+  const [galleryLinkDraft, setGalleryLinkDraft] = useState('');
+  const [galleryError, setGalleryError] = useState('');
   const [uploadingShareBackground, setUploadingShareBackground] = useState(false);
-  const [savingSettings, setSavingSettings] = useState(false);
-  const [settingsSaveError, setSettingsSaveError] = useState('');
-  const [settingsSaveNotice, setSettingsSaveNotice] = useState('');
-  const [savingShareSettings, setSavingShareSettings] = useState(false);
-  const [shareSettingsSaveError, setShareSettingsSaveError] = useState('');
-  const [shareSettingsSaveNotice, setShareSettingsSaveNotice] = useState('');
+  const [shareBackgroundError, setShareBackgroundError] = useState('');
   const [editingEmployeeId, setEditingEmployeeId] = useState<string | null>(null);
   const [employeeNameDraft, setEmployeeNameDraft] = useState('');
   const [savingEmployee, setSavingEmployee] = useState(false);
@@ -375,11 +320,30 @@ export default function Admin() {
   const [editingAppointmentDraft, setEditingAppointmentDraft] = useState<EditingAppointmentDraft | null>(null);
   const [savingAppointment, setSavingAppointment] = useState(false);
   const [appointmentSaveError, setAppointmentSaveError] = useState('');
+  const [updatingAppointmentId, setUpdatingAppointmentId] = useState<string | null>(null);
+  const [appointmentActionError, setAppointmentActionError] = useState('');
+  const [editingService, setEditingService] = useState<EditingService | null>(null);
+  const [savingService, setSavingService] = useState(false);
+  const [serviceSaveError, setServiceSaveError] = useState('');
+  const [serviceListError, setServiceListError] = useState('');
+  const [populatingBaseData, setPopulatingBaseData] = useState(false);
+  const [serviceImageDrafts, setServiceImageDrafts] = useState<Record<string, ServiceImageDraft>>({});
+  const [savingImageFor, setSavingImageFor] = useState<string | null>(null);
+  const [serviceImageErrors, setServiceImageErrors] = useState<Record<string, string>>({});
+  const [serviceImageNotice, setServiceImageNotice] = useState('');
   const isAdmin = isAdminUser(user);
   const isAuthenticating = authLoading !== null;
 
+  // Configuración y Compartir comparten un único borrador que se guarda solo.
+  const settingsAutosave = useSettingsAutosave(isAdmin);
+  const settings = settingsAutosave.draft;
+  const updateSettings = settingsAutosave.updateDraft;
+
   useEffect(() => {
-    const unsubAuth = auth.onAuthStateChanged((currentUser) => setUser(currentUser));
+    const unsubAuth = auth.onAuthStateChanged((currentUser) => {
+      setUser(currentUser);
+      setAuthReady(true);
+    });
     return () => unsubAuth();
   }, []);
 
@@ -426,7 +390,9 @@ export default function Admin() {
   }, [tab]);
 
   useEffect(() => {
-    if (!user || !isAdminUser(user)) return;
+    if (!isAdmin) return undefined;
+
+    setDataError('');
 
     const ensureDefaultEmployee = async () => {
       const employeeRef = doc(db, 'employees', DEFAULT_EMPLOYEE_ID);
@@ -450,49 +416,41 @@ export default function Admin() {
           });
         }
       } catch (error) {
-        try {
-          handleFirestoreError(error, OperationType.WRITE, 'employees/milagros');
-        } catch {
-          // Keep the panel available even if seeding the default employee fails.
-        }
+        // El panel sigue funcionando aunque no se pueda crear la empleada principal.
+        logFirestoreError(error, OperationType.WRITE, `employees/${DEFAULT_EMPLOYEE_ID}`);
       }
     };
 
     void ensureDefaultEmployee();
 
+    const handleListenerError = (path: string) => (error: unknown) => {
+      logFirestoreError(error, OperationType.LIST, path);
+      setDataError(getFirestoreErrorMessage(
+        error,
+        'No se pudieron cargar todos los datos del panel. Revisá la conexión y recargá la página.',
+      ));
+    };
+
     const unsubServices = onSnapshot(collection(db, 'services'), (snapshot) => {
       setServices(snapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() } as Service)));
-    }, (error) => handleFirestoreError(error, OperationType.LIST, 'services'));
+      setServicesLoaded(true);
+    }, handleListenerError('services'));
 
-    const unsubAppointments = onSnapshot(query(collection(db, 'appointments')), (snapshot) => {
+    const unsubAppointments = onSnapshot(collection(db, 'appointments'), (snapshot) => {
       setAppointments(snapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() } as Appointment)));
-    }, (error) => handleFirestoreError(error, OperationType.LIST, 'appointments'));
+    }, handleListenerError('appointments'));
 
     const unsubEmployees = onSnapshot(collection(db, 'employees'), (snapshot) => {
       setEmployees(withDefaultEmployee(snapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() } as Employee))));
-    }, (error) => handleFirestoreError(error, OperationType.LIST, 'employees'));
-
-    const unsubSettings = onSnapshot(doc(db, 'settings', 'global'), snap => {
-      if (!snap.exists()) return;
-      const data = snap.data() as StudioSettings;
-      setSettings(normalizeStudioSettings(data));
-    }, err => handleFirestoreError(err, OperationType.GET, 'settings/global'));
+    }, handleListenerError('employees'));
 
     return () => {
       unsubServices();
       unsubAppointments();
       unsubEmployees();
-      unsubSettings();
     };
-  }, [user]);
+  }, [isAdmin]);
 
-  const [editingService, setEditingService] = useState<EditingService | null>(null);
-  const [savingService, setSavingService] = useState(false);
-  const [serviceSaveError, setServiceSaveError] = useState('');
-  const [serviceImageDrafts, setServiceImageDrafts] = useState<Record<string, ServiceImageDraft>>({});
-  const [savingImageFor, setSavingImageFor] = useState<string | null>(null);
-  const [serviceImageErrors, setServiceImageErrors] = useState<Record<string, string>>({});
-  const [serviceImageNotice, setServiceImageNotice] = useState('');
   const employeeOptions = withDefaultEmployee(employees);
   const sortedServices = [...services].sort((a, b) => a.name.localeCompare(b.name));
   const selectedDateAppointments = appointments
@@ -502,6 +460,8 @@ export default function Admin() {
       if (timeDiff !== 0) return timeDiff;
       return a.clientFirstName.localeCompare(b.clientFirstName);
     });
+  const galleryImages = settings.galleryImages ?? [];
+  const galleryIsFull = galleryImages.length >= MAX_GALLERY_IMAGES;
 
   const resetAppointmentEditor = () => {
     setEditingAppointmentId(null);
@@ -511,6 +471,7 @@ export default function Admin() {
 
   const changeSelectedAppointmentsDate = (nextDate: string) => {
     setSelectedAppointmentsDate(nextDate);
+    setAppointmentActionError('');
     resetAppointmentEditor();
   };
 
@@ -567,11 +528,6 @@ export default function Admin() {
     setAppointmentSaveError('');
   };
 
-  const getServiceAssignedEmployeeName = (service: Service) => {
-    const employeeId = getEmployeeIdWithFallback(service);
-    return findEmployee(employeeId)?.name || getEmployeeNameWithFallback(service);
-  };
-
   const beginEmployeeEdit = (employee: Employee) => {
     if (employee.id === DEFAULT_EMPLOYEE_ID) return;
     setEditingEmployeeId(employee.id);
@@ -591,7 +547,12 @@ export default function Admin() {
     const name = normalizeEmployeeName(employeeNameDraft);
 
     if (!name) {
-      setEmployeeSaveError('Completa el nombre de la empleada.');
+      setEmployeeSaveError('Completá el nombre de la empleada.');
+      return;
+    }
+
+    if (name.length > MAX_EMPLOYEE_NAME_LENGTH) {
+      setEmployeeSaveError(`El nombre puede tener hasta ${MAX_EMPLOYEE_NAME_LENGTH} caracteres.`);
       return;
     }
 
@@ -605,6 +566,8 @@ export default function Admin() {
       return;
     }
 
+    if (editingEmployeeId === DEFAULT_EMPLOYEE_ID) return;
+
     try {
       setSavingEmployee(true);
       setEmployeeSaveError('');
@@ -612,17 +575,16 @@ export default function Admin() {
 
       const now = new Date().toISOString();
       if (editingEmployeeId) {
-        if (editingEmployeeId === DEFAULT_EMPLOYEE_ID) return;
-
         await updateDoc(doc(db, 'employees', editingEmployeeId), {
           name,
           updatedAt: now,
         });
 
+        // Los servicios guardan una copia del nombre: se actualiza para que la reserva muestre el nuevo.
         await Promise.all(
           services
             .filter((service) => getEmployeeIdWithFallback(service) === editingEmployeeId)
-            .map((service) => updateDoc(doc(db, 'services', service.id), { employeeName: name }))
+            .map((service) => updateDoc(doc(db, 'services', service.id), { employeeName: name })),
         );
 
         setEmployeeSaveNotice('Empleada actualizada.');
@@ -638,12 +600,8 @@ export default function Admin() {
       setEditingEmployeeId(null);
       setEmployeeNameDraft('');
     } catch (error) {
-      setEmployeeSaveError('No se pudo guardar la empleada. Revisa permisos o conexion e intenta de nuevo.');
-      try {
-        handleFirestoreError(error, OperationType.WRITE, 'employees');
-      } catch {
-        // Keep the employee form available after logging the Firestore context.
-      }
+      logFirestoreError(error, OperationType.WRITE, 'employees');
+      setEmployeeSaveError(getFirestoreErrorMessage(error, 'No se pudo guardar la empleada. Revisá la conexión e intentá de nuevo.'));
     } finally {
       setSavingEmployee(false);
     }
@@ -652,23 +610,26 @@ export default function Admin() {
   const deleteEmployee = async (employee: Employee) => {
     if (employee.id === DEFAULT_EMPLOYEE_ID) return;
 
+    setEmployeeSaveError('');
+    setEmployeeSaveNotice('');
+
     const assignedServicesCount = services.filter((service) => getEmployeeIdWithFallback(service) === employee.id).length;
     if (assignedServicesCount > 0) {
-      alert('No se puede eliminar una empleada asignada a servicios.');
+      setEmployeeSaveError(
+        `No se puede eliminar a ${employee.name} porque tiene ${pluralize(assignedServicesCount, 'servicio asignado', 'servicios asignados')}. Asigná esos servicios a otra empleada primero.`,
+      );
       return;
     }
+
+    if (!window.confirm(`¿Eliminar a ${employee.name}? Los turnos que ya tiene se conservan.`)) return;
 
     try {
       await deleteDoc(doc(db, 'employees', employee.id));
       if (editingEmployeeId === employee.id) resetEmployeeForm();
       setEmployeeSaveNotice('Empleada eliminada.');
     } catch (error) {
-      setEmployeeSaveError('No se pudo eliminar la empleada. Revisa permisos o conexion e intenta de nuevo.');
-      try {
-        handleFirestoreError(error, OperationType.DELETE, `employees/${employee.id}`);
-      } catch {
-        // Keep the employee list available after logging the Firestore context.
-      }
+      logFirestoreError(error, OperationType.DELETE, `employees/${employee.id}`);
+      setEmployeeSaveError(getFirestoreErrorMessage(error, 'No se pudo eliminar la empleada. Revisá la conexión e intentá de nuevo.'));
     }
   };
 
@@ -720,8 +681,8 @@ export default function Admin() {
       if (draft.mode === 'url') {
         const imageUrl = draft.url.trim();
 
-        if (!imageUrl || !isValidHttpUrl(imageUrl)) {
-          setServiceImageError(service.id, 'Ingresa un link valido que empiece con http:// o https://.');
+        if (!isValidHttpUrl(imageUrl)) {
+          setServiceImageError(service.id, 'Pegá un link válido que empiece con http:// o https://.');
           return;
         }
 
@@ -741,21 +702,17 @@ export default function Admin() {
       }
 
       if (!draft.file) {
-        setServiceImageError(service.id, 'Selecciona una foto para subir.');
+        setServiceImageError(service.id, 'Elegí una foto para subir.');
         return;
       }
 
-      if (!ALLOWED_IMAGE_TYPES.has(draft.file.type)) {
-        setServiceImageError(service.id, 'Subi una imagen JPG, PNG o WEBP.');
+      const fileError = getImageFileError(draft.file);
+      if (fileError) {
+        setServiceImageError(service.id, fileError);
         return;
       }
 
-      if (draft.file.size > MAX_IMAGE_SIZE) {
-        setServiceImageError(service.id, 'La imagen no puede superar 5 MB.');
-        return;
-      }
-
-      const storagePath = `service-images/${service.id}/${Date.now()}-${makeSafePathSegment(service.name)}.${getFileExtension(draft.file)}`;
+      const storagePath = `service-images/${service.id}/${Date.now()}-${makeSafePathSegment(service.name, 'servicio')}.${getFileExtension(draft.file)}`;
       const imageRef = ref(storage, storagePath);
       await uploadBytes(imageRef, draft.file, { contentType: draft.file.type });
       const imageUrl = await getDownloadURL(imageRef);
@@ -772,15 +729,9 @@ export default function Admin() {
         [service.id]: { mode: 'upload', url: imageUrl, file: null },
       }));
       setServiceImageNotice(`Imagen de ${service.name} subida y guardada.`);
-    } catch (error: any) {
-      console.error(error);
-      const isPermissionError = error?.code === 'storage/unauthorized' || error?.code === 'permission-denied';
-      setServiceImageError(
-        service.id,
-        isPermissionError
-          ? 'No tenes permisos para guardar esta imagen. Revisa reglas de Storage y Firestore.'
-          : 'No se pudo guardar la imagen. Revisa la conexion e intenta de nuevo.',
-      );
+    } catch (error) {
+      console.error('Service image save error', error);
+      setServiceImageError(service.id, getImageUploadErrorMessage(error));
     } finally {
       setSavingImageFor(null);
     }
@@ -790,28 +741,34 @@ export default function Admin() {
     if (!editingService) return;
 
     const name = (editingService.name || '').trim();
-    const durationMinutes = parseLocalizedNumber(editingService.durationMinutes);
+    const durationValue = parseLocalizedNumber(editingService.durationMinutes);
     const price = parseLocalizedNumber(editingService.price);
+    const durationMinutes = durationValue === null ? null : Math.round(durationValue);
 
     if (!name) {
-      setServiceSaveError('Completa el nombre del servicio.');
+      setServiceSaveError('Completá el nombre del servicio.');
+      return;
+    }
+
+    if (name.length > MAX_SERVICE_NAME_LENGTH) {
+      setServiceSaveError(`El nombre puede tener hasta ${MAX_SERVICE_NAME_LENGTH} caracteres.`);
       return;
     }
 
     if (durationMinutes === null || durationMinutes <= 0) {
-      setServiceSaveError('La duracion debe ser un numero mayor a 0.');
+      setServiceSaveError('La duración tiene que ser un número de minutos mayor a 0.');
       return;
     }
 
     if (price === null || price < 0) {
-      setServiceSaveError('El precio debe ser un numero valido.');
+      setServiceSaveError('El precio tiene que ser un número válido.');
       return;
     }
 
     const selectedEmployee = findEmployee(editingService.employeeId) || DEFAULT_EMPLOYEE;
     const serviceData = {
       name,
-      durationMinutes: Math.round(durationMinutes),
+      durationMinutes,
       price: roundCurrency(price),
       isActive: editingService.isActive ?? true,
       employeeId: selectedEmployee.id,
@@ -831,140 +788,62 @@ export default function Admin() {
       }
       setEditingService(null);
     } catch (error) {
-      setServiceSaveError('No se pudo guardar el servicio. Revisa permisos o conexion e intenta de nuevo.');
-      try {
-        handleFirestoreError(error, OperationType.WRITE, 'services');
-      } catch {
-        // Keep the admin panel open after logging the Firestore context.
-      }
+      logFirestoreError(error, OperationType.WRITE, 'services');
+      setServiceSaveError(getFirestoreErrorMessage(error, 'No se pudo guardar el servicio. Revisá la conexión e intentá de nuevo.'));
     } finally {
       setSavingService(false);
     }
   };
 
-  const deleteService = async (id: string) => {
+  const deleteService = async (service: Service) => {
+    const confirmMessage = service.isActive
+      ? `¿Eliminar "${service.name}"? No se puede deshacer.\n\nSi solo querés que no se pueda reservar, cancelá y editalo desmarcando "Activo".`
+      : `¿Eliminar "${service.name}"? No se puede deshacer.`;
+
+    if (!window.confirm(confirmMessage)) return;
+
     try {
-      await deleteDoc(doc(db, 'services', id));
+      setServiceListError('');
+      await deleteDoc(doc(db, 'services', service.id));
+      if (editingService?.id === service.id) setEditingService(null);
     } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, `services/${id}`);
+      logFirestoreError(error, OperationType.DELETE, `services/${service.id}`);
+      setServiceListError(getFirestoreErrorMessage(error, 'No se pudo eliminar el servicio. Intentá de nuevo.'));
     }
   };
 
-  const clearSettingsFeedback = () => {
-    setSettingsSaveError('');
-    setSettingsSaveNotice('');
-  };
-
-  const clearShareFeedback = () => {
-    setShareSettingsSaveError('');
-    setShareSettingsSaveNotice('');
-  };
-
-  const clearAllSettingsFeedback = () => {
-    clearSettingsFeedback();
-    clearShareFeedback();
-  };
-
-  const updateSettingsState = (updater: (previous: StudioSettings) => StudioSettings) => {
-    clearAllSettingsFeedback();
-    setSettings((previous) => updater(previous));
-  };
-
-  const persistSettings = async (
-    sourceSettings: StudioSettings,
-    successMessage: string | undefined,
-    saveContext: 'config' | 'share' = 'config',
-  ) => {
-    const shareValidationError = getShareSettingsValidationMessage(sourceSettings);
-
-    if (shareValidationError) {
-      if (saveContext === 'share') {
-        clearShareFeedback();
-        setShareSettingsSaveError(shareValidationError);
-      } else {
-        clearSettingsFeedback();
-        setSettingsSaveError(shareValidationError);
-      }
-      return false;
-    }
-
-    const normalizedSource = normalizeStudioSettings(sourceSettings);
-
-    if (
-      normalizedSource.shareBackgroundImageSourceType === 'url' &&
-      normalizedSource.shareBackgroundImageUrl?.trim() &&
-      !isValidHttpUrl(normalizedSource.shareBackgroundImageUrl)
-    ) {
-      const message = 'Ingresa un link valido para el fondo que empiece con http:// o https://.';
-      if (saveContext === 'share') {
-        clearShareFeedback();
-        setShareSettingsSaveError(message);
-      } else {
-        clearSettingsFeedback();
-        setSettingsSaveError(message);
-      }
-      return false;
-    }
-
-    const nextSettings = saveContext === 'share'
-      ? buildShareSettingsCompatPayload(normalizedSource)
-      : buildConfigSettingsPayload(normalizedSource);
+  const populateBaseData = async () => {
+    if (populatingBaseData || !servicesLoaded || services.length > 0) return;
 
     try {
-      if (saveContext === 'share') {
-        setSavingShareSettings(true);
-        clearShareFeedback();
-      } else {
-        setSavingSettings(true);
-        clearSettingsFeedback();
-      }
-      await setDoc(doc(db, 'settings', 'global'), nextSettings, { merge: true });
-      setSettings((previous) => normalizeStudioSettings({ ...previous, ...nextSettings }));
-      if (successMessage) {
-        if (saveContext === 'share') {
-          setShareSettingsSaveNotice(successMessage);
-        } else {
-          setSettingsSaveNotice(successMessage);
-        }
-      }
-      return true;
-    } catch (error: any) {
-      console.error('Settings save error', error);
-      const message = getSettingsSaveErrorMessage(error);
-      if (saveContext === 'share') {
-        setShareSettingsSaveError(message);
-      } else {
-        setSettingsSaveError(message);
-      }
-      try {
-        handleFirestoreError(error, OperationType.WRITE, 'settings/global');
-      } catch {
-        // Keep the admin panel open while still logging the Firestore context.
-      }
-      return false;
-    } finally {
-      if (saveContext === 'share') {
-        setSavingShareSettings(false);
-      } else {
-        setSavingSettings(false);
-      }
-    }
-  };
+      setPopulatingBaseData(true);
+      setServiceListError('');
+      const now = new Date().toISOString();
 
-  const saveSettings = async () => {
-    const saved = await persistSettings(settings, 'Configuracion guardada.', 'config');
-    if (saved) alert('Configuracion guardada');
+      await Promise.all(BASE_SERVICES.map((baseService) => addDoc(collection(db, 'services'), {
+        ...baseService,
+        employeeId: DEFAULT_EMPLOYEE_ID,
+        employeeName: DEFAULT_EMPLOYEE_NAME,
+        isActive: true,
+        createdAt: now,
+      })));
+    } catch (error) {
+      logFirestoreError(error, OperationType.CREATE, 'services');
+      setServiceListError(getFirestoreErrorMessage(error, 'No se pudo cargar el catálogo base. Intentá de nuevo.'));
+    } finally {
+      setPopulatingBaseData(false);
+    }
   };
 
   const updateShareSlotTimes = (slotTimes: string[]) => {
-    updateSettingsState((previous) => ({
+    updateSettings((previous) => ({
       ...previous,
       shareSlotTimes: normalizeShareSlotTimes(slotTimes),
     }));
   };
 
   const updateAvailabilityWindow = (window: { startTime: string; endTime: string }) => {
-    updateSettingsState((previous) => ({
+    updateSettings((previous) => ({
       ...previous,
       availabilityStartTime: window.startTime,
       availabilityEndTime: window.endTime,
@@ -976,7 +855,8 @@ export default function Admin() {
     sourceType: ShareBackgroundImageSourceType;
     storagePath?: string;
   }) => {
-    updateSettingsState((previous) => ({
+    setShareBackgroundError('');
+    updateSettings((previous) => ({
       ...previous,
       shareBackgroundImageUrl: nextBackground.imageUrl,
       shareBackgroundImageSourceType: nextBackground.imageUrl.trim()
@@ -987,155 +867,146 @@ export default function Admin() {
   };
 
   const updateShareBackgroundOverlayOpacity = (opacity: number) => {
-    updateSettingsState((previous) => ({
+    updateSettings((previous) => ({
       ...previous,
       shareBackgroundOverlayOpacity: normalizeShareBackgroundOverlayOpacity(opacity),
     }));
   };
 
-  const saveShareSettings = async () => {
-    await persistSettings(settings, 'Compartir guardado.', 'share');
-  };
-
-  const updateGalleryImage = (index: number, key: keyof GalleryImage, value: string) => {
-    updateSettingsState((prev) => {
-      const currentGallery = [...(prev.galleryImages ?? [])];
-      if (!currentGallery[index]) return prev;
-      currentGallery[index] = { ...currentGallery[index], [key]: value };
-      return { ...prev, galleryImages: currentGallery };
-    });
-  };
-
-  const addGalleryImage = () => {
-    updateSettingsState((prev) => {
-      const currentGallery = [...(prev.galleryImages ?? [])];
-      return { ...prev, galleryImages: [...currentGallery, { src: '', alt: '' }] };
-    });
-  };
-
-  const removeGalleryImage = (index: number) => {
-    if ((settings.galleryImages ?? []).length <= 1) {
-      alert('Debe quedar al menos una imagen.');
-      return;
-    }
-
-    updateSettingsState((prev) => {
-      const currentGallery = [...(prev.galleryImages ?? [])];
-      currentGallery.splice(index, 1);
-      return { ...prev, galleryImages: currentGallery };
-    });
-  };
-
-  const uploadGalleryImage = async (index: number, file: File | null) => {
-    if (!file) return;
-
-    if (!ALLOWED_IMAGE_TYPES.has(file.type)) {
-      alert('Subi una imagen JPG, PNG o WEBP.');
-      return;
-    }
-
-    if (file.size > MAX_IMAGE_SIZE) {
-      alert('La imagen no puede superar 5 MB.');
-      return;
-    }
-
-    setUploadingGalleryIndex(index);
-
-    try {
-      const baseName = file.name.replace(/\.[^.]+$/, '') || `trabajo-${index + 1}`;
-      const storagePath = `gallery/${Date.now()}-${makeSafePathSegment(baseName)}.${getFileExtension(file)}`;
-      const storageRef = ref(storage, storagePath);
-      await uploadBytes(storageRef, file, { contentType: file.type });
-      const downloadUrl = await getDownloadURL(storageRef);
-
-      const nextGallery = [...(settings.galleryImages ?? [])];
-      const currentAlt = settings.galleryImages?.[index]?.alt?.trim() ?? '';
-      nextGallery[index] = {
-        ...(nextGallery[index] ?? { src: '', alt: '' }),
-        src: downloadUrl,
-        alt: currentAlt || baseName.trim() || `Trabajo ${index + 1}`,
-      };
-
-      const saved = await persistSettings(
-        { ...settings, galleryImages: nextGallery },
-        'Imagen subida y guardada automaticamente.',
-        'config',
-      );
-
-      if (!saved) {
-        alert('La imagen se subio, pero no se pudo guardar en la configuracion. Usa Guardar Configuracion para reintentar.');
-      }
-    } catch (error) {
-      console.error('Gallery upload error', error);
-      alert('No se pudo subir la imagen. Verifica Firebase Storage e intenta nuevamente.');
-    } finally {
-      setUploadingGalleryIndex(null);
-    }
-  };
-
   const uploadShareBackgroundImage = async (file: File | null) => {
     if (!file) return;
 
-    if (!ALLOWED_IMAGE_TYPES.has(file.type)) {
-      clearAllSettingsFeedback();
-      setShareSettingsSaveError('Subi una imagen JPG, PNG o WEBP.');
-      return;
-    }
-
-    if (file.size > MAX_IMAGE_SIZE) {
-      clearAllSettingsFeedback();
-      setShareSettingsSaveError('La imagen no puede superar 5 MB.');
+    const fileError = getImageFileError(file);
+    if (fileError) {
+      setShareBackgroundError(fileError);
       return;
     }
 
     setUploadingShareBackground(true);
-    clearAllSettingsFeedback();
+    setShareBackgroundError('');
 
     try {
-      const baseName = file.name.replace(/\.[^.]+$/, '') || 'fondo-compartir';
-      const storagePath = `gallery/${Date.now()}-${makeSafePathSegment(baseName)}.${getFileExtension(file)}`;
+      const storagePath = `gallery/${Date.now()}-${makeSafePathSegment(getFileBaseName(file), 'fondo-compartir')}.${getFileExtension(file)}`;
       const storageRef = ref(storage, storagePath);
       await uploadBytes(storageRef, file, { contentType: file.type });
       const downloadUrl = await getDownloadURL(storageRef);
 
-      setSettings((previous) => ({
+      updateSettings((previous) => ({
         ...previous,
         shareBackgroundImageUrl: downloadUrl,
         shareBackgroundImageSourceType: 'upload',
         shareBackgroundImageStoragePath: storagePath,
       }));
-      setShareSettingsSaveNotice('Fondo subido. Falta guardar Compartir para publicarlo.');
-    } catch (error: any) {
+    } catch (error) {
       console.error('Share background upload error', error);
-      const isPermissionError = error?.code === 'storage/unauthorized' || error?.code === 'permission-denied';
-      setShareSettingsSaveError(
-        isPermissionError
-          ? 'No tenes permisos para guardar esta imagen. Revisa reglas de Storage y Firestore.'
-          : 'No se pudo subir el fondo. Revisa la conexion e intenta de nuevo.',
-      );
+      setShareBackgroundError(getImageUploadErrorMessage(error));
     } finally {
       setUploadingShareBackground(false);
     }
   };
 
+  const updateGalleryImage = (index: number, key: keyof GalleryImage, value: string) => {
+    updateSettings((previous) => {
+      const gallery = [...(previous.galleryImages ?? [])];
+      if (!gallery[index]) return previous;
+      gallery[index] = { ...gallery[index], [key]: value };
+      return { ...previous, galleryImages: gallery };
+    });
+  };
+
+  const moveGalleryImage = (index: number, direction: -1 | 1) => {
+    updateSettings((previous) => {
+      const gallery = [...(previous.galleryImages ?? [])];
+      const target = index + direction;
+      if (target < 0 || target >= gallery.length) return previous;
+      [gallery[index], gallery[target]] = [gallery[target], gallery[index]];
+      return { ...previous, galleryImages: gallery };
+    });
+  };
+
+  const removeGalleryImage = (index: number) => {
+    updateSettings((previous) => {
+      const gallery = [...(previous.galleryImages ?? [])];
+      gallery.splice(index, 1);
+      return { ...previous, galleryImages: gallery };
+    });
+  };
+
+  const addGalleryImageFromLink = () => {
+    const src = galleryLinkDraft.trim();
+
+    if (!isValidHttpUrl(src)) {
+      setGalleryError('Pegá un link que empiece con http:// o https://.');
+      return;
+    }
+
+    if (galleryIsFull) {
+      setGalleryError(`Podés cargar hasta ${MAX_GALLERY_IMAGES} imágenes.`);
+      return;
+    }
+
+    updateSettings((previous) => ({
+      ...previous,
+      galleryImages: [...(previous.galleryImages ?? []), { src, alt: 'Trabajo' }],
+    }));
+    setGalleryLinkDraft('');
+    setGalleryError('');
+  };
+
+  const uploadGalleryImage = async (file: File | null) => {
+    if (!file) return;
+
+    const fileError = getImageFileError(file);
+    if (fileError) {
+      setGalleryError(fileError);
+      return;
+    }
+
+    if (galleryIsFull) {
+      setGalleryError(`Podés cargar hasta ${MAX_GALLERY_IMAGES} imágenes.`);
+      return;
+    }
+
+    setGalleryUploading(true);
+    setGalleryError('');
+
+    try {
+      const storagePath = `gallery/${Date.now()}-${makeSafePathSegment(getFileBaseName(file), 'trabajo')}.${getFileExtension(file)}`;
+      const storageRef = ref(storage, storagePath);
+      await uploadBytes(storageRef, file, { contentType: file.type });
+      const downloadUrl = await getDownloadURL(storageRef);
+
+      // Solo se agrega al borrador: el autoguardado lo publica junto con el resto.
+      updateSettings((previous) => ({
+        ...previous,
+        galleryImages: [...(previous.galleryImages ?? []), { src: downloadUrl, alt: getDefaultImageAlt(file) }],
+      }));
+    } catch (error) {
+      console.error('Gallery upload error', error);
+      setGalleryError(getImageUploadErrorMessage(error));
+    } finally {
+      setGalleryUploading(false);
+    }
+  };
+
   const saveAppointment = async () => {
-    if (!editingAppointmentId || !editingAppointmentDraft) return;
+    if (!editingAppointmentId || !editingAppointmentDraft || savingAppointment) return;
 
     const sourceAppointment = appointments.find((appointment) => appointment.id === editingAppointmentId);
     if (!sourceAppointment) {
-      setAppointmentSaveError('El turno ya no existe o fue actualizado en otra sesion.');
+      setAppointmentSaveError('El turno ya no existe o se modificó desde otro dispositivo.');
       return;
     }
 
     const service = resolveDraftService(editingAppointmentDraft, sourceAppointment);
     if (!service) {
-      setAppointmentSaveError('Selecciona un servicio valido antes de guardar.');
+      setAppointmentSaveError('Elegí un servicio válido antes de guardar.');
       return;
     }
 
     const employee = resolveDraftEmployee(editingAppointmentDraft, sourceAppointment);
     if (!employee) {
-      setAppointmentSaveError('Selecciona una empleada valida antes de guardar.');
+      setAppointmentSaveError('Elegí una empleada válida antes de guardar.');
       return;
     }
 
@@ -1143,93 +1014,101 @@ export default function Admin() {
     const clientLastName = editingAppointmentDraft.clientLastName.trim();
     const date = editingAppointmentDraft.date.trim();
     const startTime = editingAppointmentDraft.startTime.trim();
+    const status = editingAppointmentDraft.status;
 
     if (!clientFirstName || !clientLastName) {
-      setAppointmentSaveError('Completa nombre y apellido del cliente.');
+      setAppointmentSaveError('Completá nombre y apellido.');
+      return;
+    }
+
+    if (clientFirstName.length > MAX_CLIENT_NAME_LENGTH || clientLastName.length > MAX_CLIENT_NAME_LENGTH) {
+      setAppointmentSaveError(`El nombre y el apellido pueden tener hasta ${MAX_CLIENT_NAME_LENGTH} caracteres cada uno.`);
       return;
     }
 
     if (!isValidDateKey(date)) {
-      setAppointmentSaveError('Selecciona una fecha valida.');
+      setAppointmentSaveError('Elegí una fecha válida.');
       return;
     }
 
     if (!isValidTimeValue(startTime)) {
-      setAppointmentSaveError('Selecciona una hora valida.');
+      setAppointmentSaveError('Elegí una hora válida.');
       return;
     }
 
-    const appointmentDate = parseDateKey(date);
-    if (!isBusinessDay(appointmentDate)) {
-      setAppointmentSaveError('Solo se permiten turnos de lunes a sabado.');
+    // El precio, la duración y la seña son los del momento de la reserva:
+    // solo se actualizan si se cambia el servicio.
+    const serviceChanged = service.id !== sourceAppointment.serviceId;
+    const durationMinutes = serviceChanged ? service.durationMinutes : sourceAppointment.durationMinutes;
+    const endTime = addMinutesToTime(startTime, durationMinutes);
+
+    if (!isValidTimeValue(endTime)) {
+      setAppointmentSaveError('El turno tiene que terminar antes de la medianoche.');
       return;
     }
 
-    const businessStartMinutes = getTimeValueMinutes(BUSINESS_START_TIME);
-    const businessEndMinutes = getTimeValueMinutes(BUSINESS_END_TIME);
-    const startMinutes = getTimeValueMinutes(startTime);
-    const endMinutes = startMinutes + service.durationMinutes;
-
-    if (startMinutes < businessStartMinutes || endMinutes > businessEndMinutes) {
-      setAppointmentSaveError(`El horario debe quedar dentro del rango ${BUSINESS_START_TIME} a ${BUSINESS_END_TIME}.`);
-      return;
-    }
-
-    const endTime = format(
-      addMinutes(parse(startTime, 'HH:mm', appointmentDate), service.durationMinutes),
-      'HH:mm',
-    );
-
-    if (editingAppointmentDraft.status !== 'cancelled') {
-      const overlappingAppointment = appointments.find((appointment) => {
-        if (appointment.id === editingAppointmentId) return false;
-        if (appointment.date !== date) return false;
-        if (getEmployeeIdWithFallback(appointment) !== employee.id) return false;
-        if (appointment.status !== 'pending' && appointment.status !== 'confirmed') return false;
-        if (!isValidTimeValue(appointment.startTime) || !isValidTimeValue(appointment.endTime)) return false;
-
-        const appointmentStartMinutes = getTimeValueMinutes(appointment.startTime);
-        const appointmentEndMinutes = getTimeValueMinutes(appointment.endTime);
-        return startMinutes < appointmentEndMinutes && appointmentStartMinutes < endMinutes;
+    if (status !== 'cancelled') {
+      const overlappingAppointment = findOverlappingAppointment(appointments, {
+        date,
+        employeeId: employee.id,
+        startTime,
+        endTime,
+        excludeId: editingAppointmentId,
       });
 
       if (overlappingAppointment) {
         setAppointmentSaveError(
-          `Se superpone con el turno de ${overlappingAppointment.clientFirstName} ${overlappingAppointment.clientLastName} (${overlappingAppointment.startTime} - ${overlappingAppointment.endTime}) para ${employee.name}.`,
+          `Se superpone con el turno de ${overlappingAppointment.clientFirstName} ${overlappingAppointment.clientLastName} (${overlappingAppointment.startTime} a ${overlappingAppointment.endTime}) de ${employee.name}.`,
         );
         return;
       }
+
+      const scheduleChanged = date !== sourceAppointment.date
+        || startTime !== sourceAppointment.startTime
+        || endTime !== sourceAppointment.endTime;
+      const availabilityWindow = getAvailabilityWindow(settings);
+      const appointmentDate = parseDateKey(date);
+
+      if (scheduleChanged) {
+        const scheduleWarning = !isBusinessDay(appointmentDate)
+          ? 'El turno cae domingo, que el estudio está cerrado.'
+          : !slotFitsWithinAvailabilityWindow(startTime, durationMinutes, availabilityWindow)
+            ? `El turno queda fuera del horario de atención (${availabilityWindow.startTime} a ${availabilityWindow.endTime}).`
+            : '';
+
+        if (scheduleWarning && !window.confirm(`${scheduleWarning} ¿Guardarlo igual?`)) return;
+      }
+    }
+
+    const updates: Partial<Omit<Appointment, 'id'>> = {
+      date,
+      startTime,
+      endTime,
+      clientFirstName,
+      clientLastName,
+      status,
+      employeeId: employee.id,
+      employeeName: employee.name,
+    };
+
+    if (serviceChanged) {
+      updates.serviceId = service.id;
+      updates.serviceName = service.name;
+      updates.durationMinutes = service.durationMinutes;
+      updates.price = service.price;
     }
 
     try {
       setSavingAppointment(true);
       setAppointmentSaveError('');
 
-      await updateDoc(doc(db, 'appointments', editingAppointmentId), {
-        serviceId: service.id,
-        serviceName: service.name,
-        durationMinutes: service.durationMinutes,
-        price: service.price,
-        date,
-        startTime,
-        endTime,
-        clientFirstName,
-        clientLastName,
-        status: editingAppointmentDraft.status,
-        depositAmount: settings.depositAmount,
-        employeeId: employee.id,
-        employeeName: employee.name,
-      });
+      await updateDoc(doc(db, 'appointments', editingAppointmentId), updates);
 
       setSelectedAppointmentsDate(date);
       resetAppointmentEditor();
     } catch (error) {
-      setAppointmentSaveError('No se pudo guardar el turno. Revisa permisos o conexion e intenta de nuevo.');
-      try {
-        handleFirestoreError(error, OperationType.UPDATE, `appointments/${editingAppointmentId}`);
-      } catch {
-        // Keep the appointment editor open after logging the Firestore context.
-      }
+      logFirestoreError(error, OperationType.UPDATE, `appointments/${editingAppointmentId}`);
+      setAppointmentSaveError(getFirestoreErrorMessage(error, 'No se pudo guardar el turno. Revisá la conexión e intentá de nuevo.'));
     } finally {
       setSavingAppointment(false);
     }
@@ -1237,40 +1116,34 @@ export default function Admin() {
 
   const actAppt = async (id: string, status: Appointment['status']) => {
     const appointment = appointments.find((entry) => entry.id === id);
-    if (!appointment) return;
+    if (!appointment || updatingAppointmentId) return;
+
+    setAppointmentActionError('');
 
     if (status !== 'cancelled') {
-      const employeeId = getEmployeeIdWithFallback(appointment);
-      const startTime = appointment.startTime;
-      const endTime = appointment.endTime;
-
-      if (!isValidTimeValue(startTime) || !isValidTimeValue(endTime)) {
-        alert('El turno tiene un horario invalido. Editalo antes de cambiar el estado.');
+      if (!isValidTimeValue(appointment.startTime) || !isValidTimeValue(appointment.endTime)) {
+        setAppointmentActionError('El turno tiene un horario inválido. Editalo antes de cambiar el estado.');
         return;
       }
 
-      const startMinutes = getTimeValueMinutes(startTime);
-      const endMinutes = getTimeValueMinutes(endTime);
-      const overlappingAppointment = appointments.find((entry) => {
-        if (entry.id === id) return false;
-        if (entry.date !== appointment.date) return false;
-        if (getEmployeeIdWithFallback(entry) !== employeeId) return false;
-        if (entry.status !== 'pending' && entry.status !== 'confirmed') return false;
-        if (!isValidTimeValue(entry.startTime) || !isValidTimeValue(entry.endTime)) return false;
-
-        const entryStartMinutes = getTimeValueMinutes(entry.startTime);
-        const entryEndMinutes = getTimeValueMinutes(entry.endTime);
-        return startMinutes < entryEndMinutes && entryStartMinutes < endMinutes;
+      const overlappingAppointment = findOverlappingAppointment(appointments, {
+        date: appointment.date,
+        employeeId: getEmployeeIdWithFallback(appointment),
+        startTime: appointment.startTime,
+        endTime: appointment.endTime,
+        excludeId: id,
       });
 
       if (overlappingAppointment) {
-        alert(
-          `No se puede cambiar el estado porque se superpone con ${overlappingAppointment.clientFirstName} ${overlappingAppointment.clientLastName} (${overlappingAppointment.startTime} - ${overlappingAppointment.endTime}).`,
+        setAppointmentActionError(
+          `No se puede cambiar el estado: se superpone con el turno de ${overlappingAppointment.clientFirstName} ${overlappingAppointment.clientLastName} (${overlappingAppointment.startTime} a ${overlappingAppointment.endTime}).`,
         );
         return;
       }
     }
+
     try {
+      setUpdatingAppointmentId(id);
       await updateDoc(doc(db, 'appointments', id), { status });
       if (editingAppointmentId === id) {
         setEditingAppointmentDraft((current) => (
@@ -1278,35 +1151,11 @@ export default function Admin() {
         ));
       }
     } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `appointments/${id}`);
+      logFirestoreError(error, OperationType.UPDATE, `appointments/${id}`);
+      setAppointmentActionError(getFirestoreErrorMessage(error, 'No se pudo cambiar el estado del turno. Intentá de nuevo.'));
+    } finally {
+      setUpdatingAppointmentId(null);
     }
-  };
-
-  const populateBaseData = async () => {
-    const baseServices = [
-      { name: 'Esmaltado', durationMinutes: 35, price: 5000 },
-      { name: 'Kapping', durationMinutes: 60, price: 7000 },
-      { name: 'Esculpidas basicas', durationMinutes: 90, price: 10000 },
-      { name: 'Full set', durationMinutes: 120, price: 15000 },
-      { name: 'Depilacion definitiva', durationMinutes: 30, price: 4000 },
-      { name: 'Full cejas', durationMinutes: 60, price: 6000 },
-      { name: 'Lifting de pestanas', durationMinutes: 60, price: 8000 },
-      { name: 'Belleza de pies', durationMinutes: 60, price: 7500 },
-      { name: 'Tratamientos capilares', durationMinutes: 90, price: 12000 },
-      { name: 'Hidra lips', durationMinutes: 45, price: 9000 },
-    ];
-
-    for (const baseService of baseServices) {
-      await addDoc(collection(db, 'services'), {
-        ...baseService,
-        employeeId: DEFAULT_EMPLOYEE_ID,
-        employeeName: DEFAULT_EMPLOYEE_NAME,
-        isActive: true,
-        createdAt: new Date().toISOString(),
-      });
-    }
-
-    alert('Servicios base cargados');
   };
 
   const handleLogin = async (event: FormEvent) => {
@@ -1318,6 +1167,7 @@ export default function Admin() {
       setAuthLoading('email');
       setAuthError('');
       await loginWithEmail(normalizedEmail, password);
+      setPassword('');
     } catch (error: any) {
       console.error('Login error', error);
       setAuthError(getAuthErrorMessage(error));
@@ -1342,29 +1192,60 @@ export default function Admin() {
     }
   };
 
+  const handleLogout = async () => {
+    // Primero se intenta guardar lo pendiente de Configuración y Compartir.
+    await settingsAutosave.flush();
+    if (
+      settingsAutosave.isDirty()
+      && !window.confirm('Hay cambios en Configuración o Compartir que no se guardaron. ¿Querés salir igual?')
+    ) {
+      return;
+    }
+
+    try {
+      await logout();
+    } catch {
+      setDataError('No se pudo cerrar la sesión. Intentá de nuevo.');
+    }
+  };
+
   const goToAdjacentTab = (direction: -1 | 1) => {
     const currentIndex = ADMIN_TABS.findIndex((adminTab) => adminTab.id === tab);
     const nextIndex = (currentIndex + direction + ADMIN_TABS.length) % ADMIN_TABS.length;
     setTab(ADMIN_TABS[nextIndex].id);
   };
 
-  const selectedAppointmentsDateLabel = formatDateKeyLabel(selectedAppointmentsDate);
+  const selectedAppointmentsDateLabel = formatDateKeyShort(selectedAppointmentsDate);
+  const autosaveStatusBar = (
+    <AutosaveStatusBar
+      status={settingsAutosave.status}
+      errorMessage={settingsAutosave.errorMessage}
+      errors={settingsAutosave.issues.errors}
+      onRetry={settingsAutosave.retry}
+    />
+  );
+
+  if (!authReady) {
+    return (
+      <Layout>
+        <p className="py-10 text-center text-sm text-on-surface-variant">Cargando...</p>
+      </Layout>
+    );
+  }
 
   if (user && !isAdmin) {
     return (
       <Layout>
-        <div className="text-center py-10 bg-background border border-error-container rounded-[20px] shadow-sm max-w-md mx-auto space-y-4 px-6">
-          <h1 className="text-[24px] font-serif text-primary">Acceso restringido</h1>
+        <div className="mx-auto max-w-md space-y-4 rounded-[20px] border border-error-container bg-background px-6 py-10 text-center shadow-sm">
+          <h1 className="font-serif text-[24px] text-primary">Acceso restringido</h1>
           <p className="text-sm text-on-surface-variant">
-            La cuenta <span className="font-medium text-on-surface">{user.email || 'actual'}</span> no tiene permisos de administracion.
+            La cuenta <span className="font-medium text-on-surface">{user.email || 'actual'}</span> no tiene permisos para entrar al panel de gestión.
           </p>
-          <p className="text-sm text-on-surface-variant">
-            Ingresa con una cuenta administradora: <span className="font-medium text-on-surface">{ADMIN_EMAILS_LABEL}</span>.
-          </p>
+          <p className="text-sm text-on-surface-variant">Salí e ingresá con la cuenta del estudio.</p>
           <button
             type="button"
             onClick={() => void logout()}
-            className="bg-primary-dim text-white py-3 px-6 rounded-xl font-medium shadow-sm hover:opacity-90 transition-all"
+            className="rounded-xl bg-primary-dim px-6 py-3 font-medium text-white shadow-sm transition-all hover:opacity-90"
           >
             Salir
           </button>
@@ -1376,14 +1257,14 @@ export default function Admin() {
   if (!user) {
     return (
       <Layout>
-        <div className="text-center py-10 bg-background border border-primary-container rounded-[20px] shadow-sm max-w-sm mx-auto">
-          <h1 className="text-[24px] font-serif text-primary mb-6">Acceso a Gestor</h1>
+        <div className="mx-auto max-w-sm rounded-[20px] border border-primary-container bg-background py-10 text-center shadow-sm">
+          <h1 className="mb-6 font-serif text-[24px] text-primary">Panel de gestión</h1>
           {authError && (
             <div role="alert" className="mx-6 mb-4 rounded-xl border border-error-container bg-error-container px-4 py-3 text-sm text-error">
               {authError}
             </div>
           )}
-          <div className="px-6 mb-4">
+          <div className="mb-4 px-6">
             <button
               type="button"
               onClick={() => void handleGoogleLogin()}
@@ -1393,12 +1274,32 @@ export default function Admin() {
               {authLoading === 'google' ? 'Ingresando con Google...' : 'Ingresar con Google'}
             </button>
           </div>
-          <div className="px-6 mb-4 text-xs uppercase tracking-[2px] text-on-surface-variant">o con email y contrasena</div>
-          <form onSubmit={handleLogin} className="flex flex-col gap-4 px-6 mb-4">
-            <input type="email" autoComplete="username" value={email} onChange={(e) => { setEmail(e.target.value); setAuthError(''); }} className="bg-white border border-outline-variant focus:border-primary focus:ring-0 rounded-xl px-4 py-3 text-on-surface" placeholder="Tu Email" required />
-            <input type="password" autoComplete="current-password" value={password} onChange={(e) => { setPassword(e.target.value); setAuthError(''); }} className="bg-white border border-outline-variant focus:border-primary focus:ring-0 rounded-xl px-4 py-3 text-on-surface" placeholder="Contrasena" required />
-            <button type="submit" disabled={isAuthenticating} className="bg-primary-dim text-white py-3 rounded-xl font-medium shadow-sm hover:opacity-90 transition-all mt-2 disabled:cursor-not-allowed disabled:opacity-60">
-              {authLoading === 'email' ? 'Ingresando...' : 'Ingresar a la cuenta'}
+          <div className="mb-4 px-6 text-xs uppercase tracking-[2px] text-on-surface-variant">o con email y contraseña</div>
+          <form onSubmit={handleLogin} className="mb-4 flex flex-col gap-4 px-6">
+            <label className="sr-only" htmlFor="admin-email">Email</label>
+            <input
+              id="admin-email"
+              type="email"
+              autoComplete="username"
+              value={email}
+              onChange={(event) => { setEmail(event.target.value); setAuthError(''); }}
+              className="rounded-xl border border-outline-variant bg-white px-4 py-3 text-on-surface focus:border-primary focus:ring-0"
+              placeholder="Email"
+              required
+            />
+            <label className="sr-only" htmlFor="admin-password">Contraseña</label>
+            <input
+              id="admin-password"
+              type="password"
+              autoComplete="current-password"
+              value={password}
+              onChange={(event) => { setPassword(event.target.value); setAuthError(''); }}
+              className="rounded-xl border border-outline-variant bg-white px-4 py-3 text-on-surface focus:border-primary focus:ring-0"
+              placeholder="Contraseña"
+              required
+            />
+            <button type="submit" disabled={isAuthenticating} className="mt-2 rounded-xl bg-primary-dim py-3 font-medium text-white shadow-sm transition-all hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60">
+              {authLoading === 'email' ? 'Ingresando...' : 'Ingresar'}
             </button>
           </form>
         </div>
@@ -1408,33 +1309,41 @@ export default function Admin() {
 
   return (
     <Layout>
-      <div className="flex justify-between items-center mb-8 border-b border-surface-container pb-4">
-        <h1 className="text-2xl font-serif text-primary">Panel Dinamico</h1>
+      <div className="mb-8 flex items-center justify-between border-b border-surface-container pb-4">
+        <h1 className="font-serif text-2xl text-primary">Panel de gestión</h1>
         <div className="flex items-center gap-4">
-          <button onClick={() => navigate('/')} className="text-sm text-on-surface-variant font-medium underline">Ir al inicio</button>
-          <button onClick={() => void logout()} className="text-sm text-on-surface-variant font-medium underline">Salir</button>
+          <button type="button" onClick={() => navigate('/')} className="text-sm font-medium text-on-surface-variant underline">Ver sitio</button>
+          <button type="button" onClick={() => void handleLogout()} className="text-sm font-medium text-on-surface-variant underline">Salir</button>
         </div>
       </div>
+
+      {dataError && (
+        <div role="alert" className="mb-6 rounded-xl border border-error-container bg-error-container px-4 py-3 text-sm text-error">
+          {dataError}
+        </div>
+      )}
 
       <div className="mb-8 rounded-[18px] border border-outline-variant bg-white p-2 shadow-sm">
         <div className="flex items-center gap-2">
           <button
             type="button"
-            aria-label="Pestana anterior"
-            title="Pestana anterior"
+            aria-label="Pestaña anterior"
+            title="Pestaña anterior"
             onClick={() => goToAdjacentTab(-1)}
-            className="h-10 w-10 shrink-0 rounded-xl border border-outline-variant bg-background text-primary flex items-center justify-center"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-outline-variant bg-background text-primary"
           >
             <span className="material-symbols-outlined text-[22px]">chevron_left</span>
           </button>
-          <div ref={tabBarRef} className="flex min-w-0 flex-1 gap-2 overflow-x-auto scroll-smooth no-scrollbar">
+          <div ref={tabBarRef} role="tablist" className="no-scrollbar flex min-w-0 flex-1 gap-2 overflow-x-auto scroll-smooth">
             {ADMIN_TABS.map((adminTab) => (
               <button
                 key={adminTab.id}
                 type="button"
+                role="tab"
+                aria-selected={tab === adminTab.id}
                 data-admin-tab={adminTab.id}
                 onClick={() => setTab(adminTab.id)}
-                className={`px-4 py-2 rounded-full text-sm font-medium transition-all whitespace-nowrap ${tab === adminTab.id ? 'bg-primary-container text-primary shadow-sm' : 'bg-background border border-outline-variant text-on-surface-variant'}`}
+                className={`whitespace-nowrap rounded-full px-4 py-2 text-sm font-medium transition-all ${tab === adminTab.id ? 'bg-primary-container text-primary shadow-sm' : 'border border-outline-variant bg-background text-on-surface-variant'}`}
               >
                 {adminTab.label}
               </button>
@@ -1442,10 +1351,10 @@ export default function Admin() {
           </div>
           <button
             type="button"
-            aria-label="Pestana siguiente"
-            title="Pestana siguiente"
+            aria-label="Pestaña siguiente"
+            title="Pestaña siguiente"
             onClick={() => goToAdjacentTab(1)}
-            className="h-10 w-10 shrink-0 rounded-xl border border-outline-variant bg-background text-primary flex items-center justify-center"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-outline-variant bg-background text-primary"
           >
             <span className="material-symbols-outlined text-[22px]">chevron_right</span>
           </button>
@@ -1453,175 +1362,270 @@ export default function Admin() {
       </div>
 
       {tab === 'compartir' && (
-        <ShareWeekPreview
-          services={services}
-          appointments={appointments}
-          galleryImages={settings.galleryImages}
-          slotTimes={settings.shareSlotTimes}
-          availabilityStartTime={settings.availabilityStartTime}
-          availabilityEndTime={settings.availabilityEndTime}
-          shareBackgroundImageUrl={settings.shareBackgroundImageUrl}
-          shareBackgroundImageSourceType={settings.shareBackgroundImageSourceType}
-          shareBackgroundOverlayOpacity={settings.shareBackgroundOverlayOpacity}
-          onSlotTimesChange={updateShareSlotTimes}
-          onAvailabilityWindowChange={updateAvailabilityWindow}
-          onShareBackgroundImageChange={updateShareBackgroundImage}
-          onShareBackgroundOverlayOpacityChange={updateShareBackgroundOverlayOpacity}
-          onShareBackgroundUpload={uploadShareBackgroundImage}
-          uploadingBackgroundImage={uploadingShareBackground}
-          onSaveShareSettings={saveShareSettings}
-          savingShareSettings={savingShareSettings}
-          shareSettingsSaveNotice={shareSettingsSaveNotice}
-          shareSettingsSaveError={shareSettingsSaveError}
-          shareSettingsValidationError={getShareSettingsValidationMessage(settings)}
-        />
+        <div className="space-y-4">
+          {autosaveStatusBar}
+          {settingsAutosave.loaded && (
+            <ShareWeekPreview
+              services={services}
+              appointments={appointments}
+              employees={employeeOptions}
+              galleryImages={settings.galleryImages}
+              slotTimes={settings.shareSlotTimes}
+              availabilityStartTime={settings.availabilityStartTime}
+              availabilityEndTime={settings.availabilityEndTime}
+              shareBackgroundImageUrl={settings.shareBackgroundImageUrl}
+              shareBackgroundImageSourceType={settings.shareBackgroundImageSourceType}
+              shareBackgroundOverlayOpacity={settings.shareBackgroundOverlayOpacity}
+              onSlotTimesChange={updateShareSlotTimes}
+              onAvailabilityWindowChange={updateAvailabilityWindow}
+              onShareBackgroundImageChange={updateShareBackgroundImage}
+              onShareBackgroundOverlayOpacityChange={updateShareBackgroundOverlayOpacity}
+              onShareBackgroundUpload={uploadShareBackgroundImage}
+              uploadingBackgroundImage={uploadingShareBackground}
+              backgroundError={shareBackgroundError}
+              warnings={settingsAutosave.issues.warnings}
+            />
+          )}
+        </div>
       )}
 
       {tab === 'config' && (
-        <div className="bg-background border border-primary-container p-6 rounded-[16px] shadow-sm space-y-8">
-          <section>
-            <h2 className="font-serif text-[18px] mb-4 text-primary">Monto de Sena (Fijo)</h2>
-            <input
-              type="number"
-              min="0"
-              value={settings.depositAmount}
-              onChange={e => updateSettingsState((previous) => ({
-                ...previous,
-                depositAmount: Number(e.target.value),
-              }))}
-              className="w-full mb-4 bg-white border border-outline-variant focus:border-primary focus:ring-0 rounded-xl px-4 py-3"
-            />
-          </section>
+        <div className="space-y-4">
+          {autosaveStatusBar}
+          {settingsAutosave.loaded && (
+            <div className="space-y-8 rounded-[16px] border border-primary-container bg-background p-6 shadow-sm">
+              <section className="space-y-4">
+                <div>
+                  <h2 className="font-serif text-[18px] text-primary">Datos del estudio</h2>
+                  <p className="mt-1 text-sm text-on-surface-variant">Se usan en la reserva online y en el mensaje de WhatsApp.</p>
+                </div>
 
-          <section className="border-t border-outline-variant pt-8">
-            <div className="mb-4">
-              <h2 className="font-serif text-[18px] text-primary">Disponibilidad</h2>
-              <p className="mt-1 text-sm text-on-surface-variant">
-                Este rango aplica tanto a la reserva publica como a la placa de Compartir.
-              </p>
-            </div>
-
-            <div className="grid gap-4 sm:grid-cols-2">
-              <label className="block">
-                <span className="mb-2 block text-sm font-medium text-primary">Inicio</span>
-                <input
-                  data-settings-field="availability-start-time"
-                  type="time"
-                  step="900"
-                  value={settings.availabilityStartTime ?? '08:00'}
-                  onChange={e => updateAvailabilityWindow({
-                    startTime: e.target.value,
-                    endTime: settings.availabilityEndTime ?? '19:00',
-                  })}
-                  className="w-full rounded-xl border border-outline-variant bg-white px-4 py-3 text-on-surface focus:border-primary focus:ring-0"
-                />
-              </label>
-
-              <label className="block">
-                <span className="mb-2 block text-sm font-medium text-primary">Cierre real</span>
-                <input
-                  data-settings-field="availability-end-time"
-                  type="time"
-                  step="900"
-                  value={settings.availabilityEndTime ?? '19:00'}
-                  onChange={e => updateAvailabilityWindow({
-                    startTime: settings.availabilityStartTime ?? '08:00',
-                    endTime: e.target.value,
-                  })}
-                  className="w-full rounded-xl border border-outline-variant bg-white px-4 py-3 text-on-surface focus:border-primary focus:ring-0"
-                />
-              </label>
-            </div>
-          </section>
-
-          <section className="border-t border-outline-variant pt-8">
-            <div className="flex items-center justify-between mb-4 gap-4">
-              <div>
-                <h2 className="font-serif text-[18px] text-primary">Nuestros Trabajos</h2>
-                <p className="text-sm text-on-surface-variant mt-1">Las imagenes que cargues aca son las que se muestran en el inicio. Podes subir una foto o pegar un link.</p>
-              </div>
-              <button onClick={addGalleryImage} className="bg-secondary-container text-on-secondary-container py-2 px-4 rounded-lg text-sm font-medium shadow-sm whitespace-nowrap">
-                + Agregar Imagen
-              </button>
-            </div>
-            <div className="space-y-4">
-              {(settings.galleryImages ?? []).map((img, index) => (
-                <div key={index} className="border border-outline-variant rounded-xl p-4 bg-white">
-                  <div className="flex justify-between items-center mb-3 gap-4">
-                    <p className="text-sm font-medium text-primary">Imagen {index + 1}</p>
-                    <button onClick={() => removeGalleryImage(index)} className="text-xs bg-error-container text-error px-3 py-1 rounded-lg font-medium">
-                      Quitar
-                    </button>
+                <label className="block">
+                  <span className="mb-2 block text-sm font-medium text-primary">WhatsApp que recibe las reservas</span>
+                  <div className="flex gap-2">
+                    <input
+                      type="tel"
+                      inputMode="tel"
+                      autoComplete="off"
+                      value={settings.whatsappPhone ?? ''}
+                      onChange={(event) => updateSettings((previous) => ({ ...previous, whatsappPhone: event.target.value }))}
+                      className="min-w-0 flex-1 rounded-xl border border-outline-variant bg-white px-4 py-3 text-on-surface focus:border-primary focus:ring-0"
+                      placeholder="5491112345678"
+                    />
+                    <a
+                      href={buildWhatsAppWebUrl(getContactWhatsAppPhone(settings))}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="flex shrink-0 items-center rounded-xl border border-outline-variant bg-white px-4 text-sm font-medium text-primary no-underline"
+                    >
+                      Probar
+                    </a>
                   </div>
-                  <div className="space-y-3">
-                    {img.src ? (
-                      <img src={img.src} alt={img.alt || `Trabajo ${index + 1}`} className="w-full h-48 object-cover rounded-xl border border-outline-variant" referrerPolicy="no-referrer" />
-                    ) : (
-                      <div className="w-full h-48 rounded-xl border border-dashed border-outline-variant bg-surface-container flex items-center justify-center text-sm text-on-surface-variant">
-                        Sin imagen cargada
-                      </div>
-                    )}
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      <label className="block">
-                        <span className="block text-sm font-medium text-primary mb-2">Subir foto</span>
-                        <input
-                          type="file"
-                          accept="image/jpeg,image/png,image/webp"
-                          onChange={(e) => void uploadGalleryImage(index, e.target.files?.[0] ?? null)}
-                          className="w-full bg-white border border-outline-variant focus:border-primary focus:ring-0 rounded-xl px-4 py-3 text-on-surface file:mr-3 file:border-0 file:bg-primary-container file:text-primary file:px-3 file:py-2 file:rounded-lg file:font-medium"
-                        />
-                      </label>
-                      <label className="block">
-                        <span className="block text-sm font-medium text-primary mb-2">O pegar link</span>
-                        <input
-                          type="url"
-                          value={img.src}
-                          onChange={(e) => updateGalleryImage(index, 'src', e.target.value)}
-                          className="w-full bg-white border border-outline-variant focus:border-primary focus:ring-0 rounded-xl px-4 py-3 text-on-surface"
-                          placeholder="https://..."
-                        />
-                      </label>
-                    </div>
-                    {uploadingGalleryIndex === index && (
-                      <p className="text-sm text-on-surface-variant">Subiendo imagen...</p>
-                    )}
+                  <span className="mt-1 block text-xs text-on-surface-variant">
+                    Con código de país y de área, sin el 0 ni el 15. Ejemplo para Buenos Aires: 54 9 11 1234-5678.
+                  </span>
+                </label>
+
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <label className="block">
+                    <span className="mb-2 block text-sm font-medium text-primary">Seña sugerida ($)</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="100"
+                      inputMode="numeric"
+                      value={Number.isFinite(settings.depositAmount) && settings.depositAmount !== 0 ? settings.depositAmount : ''}
+                      onChange={(event) => updateSettings((previous) => ({
+                        ...previous,
+                        depositAmount: event.target.value === '' ? 0 : Number(event.target.value),
+                      }))}
+                      className="w-full rounded-xl border border-outline-variant bg-white px-4 py-3 text-on-surface focus:border-primary focus:ring-0"
+                      placeholder="0"
+                    />
+                    <span className="mt-1 block text-xs text-on-surface-variant">Con 0 no se muestra la seña en la reserva.</span>
+                  </label>
+
+                  <label className="block">
+                    <span className="mb-2 block text-sm font-medium text-primary">Alias para la seña</span>
                     <input
                       type="text"
-                      value={img.alt}
-                      onChange={(e) => updateGalleryImage(index, 'alt', e.target.value)}
-                      className="w-full bg-white border border-outline-variant focus:border-primary focus:ring-0 rounded-xl px-4 py-3 text-on-surface"
-                      placeholder="Texto alternativo (ej. Manicura)"
+                      autoComplete="off"
+                      maxLength={MAX_DEPOSIT_ALIAS_LENGTH}
+                      value={settings.depositAlias ?? ''}
+                      onChange={(event) => updateSettings((previous) => ({ ...previous, depositAlias: event.target.value }))}
+                      className="w-full rounded-xl border border-outline-variant bg-white px-4 py-3 text-on-surface focus:border-primary focus:ring-0"
+                      placeholder="mi.alias"
                     />
+                  </label>
+                </div>
+              </section>
+
+              <section className="space-y-4 border-t border-outline-variant pt-8">
+                <div>
+                  <h2 className="font-serif text-[18px] text-primary">Horario de atención</h2>
+                  <p className="mt-1 text-sm text-on-surface-variant">
+                    De lunes a sábado. Aplica a la reserva online y a la placa de Compartir.
+                  </p>
+                </div>
+
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <label className="block">
+                    <span className="mb-2 block text-sm font-medium text-primary">Apertura</span>
+                    <input
+                      type="time"
+                      step="900"
+                      value={settings.availabilityStartTime ?? ''}
+                      onChange={(event) => updateAvailabilityWindow({
+                        startTime: event.target.value,
+                        endTime: settings.availabilityEndTime ?? '',
+                      })}
+                      className="w-full rounded-xl border border-outline-variant bg-white px-4 py-3 text-on-surface focus:border-primary focus:ring-0"
+                    />
+                  </label>
+
+                  <label className="block">
+                    <span className="mb-2 block text-sm font-medium text-primary">Cierre</span>
+                    <input
+                      type="time"
+                      step="900"
+                      value={settings.availabilityEndTime ?? ''}
+                      onChange={(event) => updateAvailabilityWindow({
+                        startTime: settings.availabilityStartTime ?? '',
+                        endTime: event.target.value,
+                      })}
+                      className="w-full rounded-xl border border-outline-variant bg-white px-4 py-3 text-on-surface focus:border-primary focus:ring-0"
+                    />
+                  </label>
+                </div>
+              </section>
+
+              <section className="space-y-4 border-t border-outline-variant pt-8">
+                <div>
+                  <h2 className="font-serif text-[18px] text-primary">Nuestros trabajos</h2>
+                  <p className="mt-1 text-sm text-on-surface-variant">
+                    Son las fotos del inicio. Si no cargás ninguna, se muestran las fotos de los servicios.
+                  </p>
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className="block">
+                    <span className="mb-2 block text-sm font-medium text-primary">Subir foto</span>
+                    <input
+                      type="file"
+                      accept={IMAGE_ACCEPT}
+                      disabled={galleryUploading || galleryIsFull}
+                      onChange={(event) => {
+                        const file = event.target.files?.[0] ?? null;
+                        event.target.value = '';
+                        void uploadGalleryImage(file);
+                      }}
+                      className="w-full rounded-xl border border-outline-variant bg-white px-4 py-3 text-sm text-on-surface file:mr-3 file:rounded-lg file:border-0 file:bg-primary-container file:px-3 file:py-2 file:font-medium file:text-primary disabled:opacity-60"
+                    />
+                  </label>
+
+                  <div>
+                    <label htmlFor="gallery-link" className="mb-2 block text-sm font-medium text-primary">O agregar por link</label>
+                    <div className="flex gap-2">
+                      <input
+                        id="gallery-link"
+                        type="url"
+                        value={galleryLinkDraft}
+                        onChange={(event) => {
+                          setGalleryLinkDraft(event.target.value);
+                          setGalleryError('');
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter') {
+                            event.preventDefault();
+                            addGalleryImageFromLink();
+                          }
+                        }}
+                        className="min-w-0 flex-1 rounded-xl border border-outline-variant bg-white px-4 py-3 text-on-surface focus:border-primary focus:ring-0"
+                        placeholder="https://..."
+                      />
+                      <button
+                        type="button"
+                        onClick={addGalleryImageFromLink}
+                        disabled={!galleryLinkDraft.trim() || galleryIsFull}
+                        className="shrink-0 rounded-xl bg-secondary-container px-4 text-sm font-medium text-on-secondary-container disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        Agregar
+                      </button>
+                    </div>
                   </div>
                 </div>
-              ))}
-            </div>
-          </section>
 
-          {settingsSaveNotice && (
-            <div role="status" className="rounded-xl border border-primary-container bg-primary-container px-4 py-3 text-sm text-primary">
-              {settingsSaveNotice}
+                {galleryUploading && <p className="text-sm text-on-surface-variant">Subiendo foto...</p>}
+                {galleryError && <p role="alert" className="text-sm text-error">{galleryError}</p>}
+                <p className="text-xs text-on-surface-variant">{galleryImages.length} de {MAX_GALLERY_IMAGES} fotos.</p>
+
+                {galleryImages.length === 0 ? (
+                  <p className="rounded-xl border border-dashed border-outline-variant bg-white p-4 text-center text-sm text-on-surface-variant">
+                    Todavía no cargaste fotos.
+                  </p>
+                ) : (
+                  <div className="space-y-3">
+                    {galleryImages.map((image, index) => (
+                      <div key={`${image.src}-${index}`} className="flex gap-3 rounded-xl border border-outline-variant bg-white p-3">
+                        <img
+                          src={image.src}
+                          alt=""
+                          className="h-20 w-20 shrink-0 rounded-lg border border-outline-variant object-cover"
+                          referrerPolicy="no-referrer"
+                          loading="lazy"
+                        />
+                        <div className="min-w-0 flex-1 space-y-2">
+                          <label className="block">
+                            <span className="sr-only">Descripción de la foto {index + 1}</span>
+                            <input
+                              type="text"
+                              maxLength={80}
+                              value={image.alt}
+                              onChange={(event) => updateGalleryImage(index, 'alt', event.target.value)}
+                              className="w-full rounded-xl border border-outline-variant bg-white px-3 py-2 text-sm text-on-surface focus:border-primary focus:ring-0"
+                              placeholder="Descripción (ej.: Kapping rosa)"
+                            />
+                          </label>
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              onClick={() => moveGalleryImage(index, -1)}
+                              disabled={index === 0}
+                              className="rounded-lg border border-outline-variant px-3 py-1 text-xs font-medium text-on-surface-variant disabled:opacity-40"
+                            >
+                              Subir
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => moveGalleryImage(index, 1)}
+                              disabled={index === galleryImages.length - 1}
+                              className="rounded-lg border border-outline-variant px-3 py-1 text-xs font-medium text-on-surface-variant disabled:opacity-40"
+                            >
+                              Bajar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => removeGalleryImage(index)}
+                              className="rounded-lg bg-error-container px-3 py-1 text-xs font-medium text-error"
+                            >
+                              Quitar
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
             </div>
           )}
-          {settingsSaveError && (
-            <div role="alert" className="rounded-xl border border-error-container bg-error-container px-4 py-3 text-sm text-error">
-              {settingsSaveError}
-            </div>
-          )}
-          <button
-            onClick={saveSettings}
-            disabled={savingSettings}
-            className="bg-primary-dim text-white py-3 px-6 rounded-xl font-medium w-full sm:w-auto disabled:opacity-60 disabled:cursor-not-allowed"
-          >
-            {savingSettings ? 'Guardando...' : 'Guardar Configuracion'}
-          </button>
         </div>
       )}
 
       {tab === 'empleadas' && (
         <div className="space-y-6">
-          <div className="bg-background border border-primary-container p-6 rounded-[16px] shadow-sm">
-            <h2 className="font-serif text-[18px] mb-4 text-primary">{editingEmployeeId ? 'Editar Empleada' : 'Nueva Empleada'}</h2>
+          <div className="rounded-[16px] border border-primary-container bg-background p-6 shadow-sm">
+            <h2 className="mb-4 font-serif text-[18px] text-primary">{editingEmployeeId ? 'Editar empleada' : 'Nueva empleada'}</h2>
             <div className="space-y-4">
               {employeeSaveNotice && (
                 <div role="status" className="rounded-xl border border-primary-container bg-primary-container px-4 py-3 text-sm text-primary">
@@ -1635,17 +1639,25 @@ export default function Admin() {
               )}
               <input
                 type="text"
+                aria-label="Nombre de la empleada"
                 placeholder="Nombre de la empleada"
+                maxLength={MAX_EMPLOYEE_NAME_LENGTH}
                 value={employeeNameDraft}
-                onChange={(e) => { setEmployeeNameDraft(e.target.value); setEmployeeSaveError(''); setEmployeeSaveNotice(''); }}
-                className="w-full bg-white border border-outline-variant rounded-xl px-4 py-3"
+                onChange={(event) => { setEmployeeNameDraft(event.target.value); setEmployeeSaveError(''); setEmployeeSaveNotice(''); }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault();
+                    void saveEmployee();
+                  }
+                }}
+                className="w-full rounded-xl border border-outline-variant bg-white px-4 py-3"
               />
               <div className="flex gap-3">
-                <button onClick={saveEmployee} disabled={savingEmployee} className="bg-primary-dim text-white font-medium py-2 px-6 rounded-xl disabled:opacity-60 disabled:cursor-not-allowed">
+                <button type="button" onClick={() => void saveEmployee()} disabled={savingEmployee} className="rounded-xl bg-primary-dim px-6 py-2 font-medium text-white disabled:cursor-not-allowed disabled:opacity-60">
                   {savingEmployee ? 'Guardando...' : 'Guardar'}
                 </button>
                 {editingEmployeeId && (
-                  <button onClick={resetEmployeeForm} className="bg-surface-container-highest text-on-surface font-medium py-2 px-6 rounded-xl">
+                  <button type="button" onClick={resetEmployeeForm} className="rounded-xl bg-surface-container-highest px-6 py-2 font-medium text-on-surface">
                     Cancelar
                   </button>
                 )}
@@ -1659,20 +1671,36 @@ export default function Admin() {
               const isDefaultEmployee = employee.id === DEFAULT_EMPLOYEE_ID;
 
               return (
-                <div key={employee.id} className="bg-background border border-primary-container p-4 rounded-[16px] flex justify-between items-center gap-4">
+                <div key={employee.id} className="flex items-center justify-between gap-4 rounded-[16px] border border-primary-container bg-background p-4">
                   <div>
-                    <div className="flex items-center gap-2 mb-1">
-                      <h4 className="font-sans font-medium text-[15px] text-primary">{employee.name}</h4>
+                    <div className="mb-1 flex items-center gap-2">
+                      <h3 className="font-sans text-[15px] font-medium text-primary">{employee.name}</h3>
                       {isDefaultEmployee && (
-                        <span className="text-[10px] uppercase tracking-[1px] font-bold px-2 py-1 rounded bg-primary-container text-primary">Default</span>
+                        <span className="rounded bg-primary-container px-2 py-1 text-[10px] font-bold uppercase tracking-[1px] text-primary">Principal</span>
                       )}
                     </div>
-                    <span className="text-[12px] text-on-surface-variant font-light">{assignedServicesCount} servicios asignados</span>
+                    <span className="text-[12px] font-light text-on-surface-variant">
+                      {pluralize(assignedServicesCount, 'servicio asignado', 'servicios asignados')}
+                    </span>
                   </div>
                   {!isDefaultEmployee && (
                     <div className="flex gap-2">
-                      <button onClick={() => beginEmployeeEdit(employee)} className="p-2 text-primary-dim hover:text-primary transition-colors bg-primary-container rounded-lg"><span className="material-symbols-outlined text-[18px]">edit</span></button>
-                      <button onClick={() => void deleteEmployee(employee)} className="p-2 text-error bg-error-container rounded-lg"><span className="material-symbols-outlined text-[18px]">delete</span></button>
+                      <button
+                        type="button"
+                        aria-label={`Editar a ${employee.name}`}
+                        onClick={() => beginEmployeeEdit(employee)}
+                        className="rounded-lg bg-primary-container p-2 text-primary-dim transition-colors hover:text-primary"
+                      >
+                        <span className="material-symbols-outlined text-[18px]">edit</span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Eliminar a ${employee.name}`}
+                        onClick={() => void deleteEmployee(employee)}
+                        className="rounded-lg bg-error-container p-2 text-error"
+                      >
+                        <span className="material-symbols-outlined text-[18px]">delete</span>
+                      </button>
                     </div>
                   )}
                 </div>
@@ -1684,33 +1712,58 @@ export default function Admin() {
 
       {tab === 'servicios' && (
         <div>
-          <div className="flex gap-4 mb-6">
-            <button onClick={() => { setEditingService(toEditingService()); setServiceSaveError(''); }} className="bg-primary text-on-primary py-2 px-6 rounded-lg font-medium">
-              + Nuevo Servicio
+          <div className="mb-6 flex flex-wrap gap-4">
+            <button
+              type="button"
+              onClick={() => { setEditingService(toEditingService()); setServiceSaveError(''); }}
+              className="rounded-lg bg-primary px-6 py-2 font-medium text-on-primary"
+            >
+              + Nuevo servicio
             </button>
-            {services.length === 0 && (
-              <button onClick={populateBaseData} className="bg-secondary-container text-on-secondary-container py-2 px-6 rounded-lg font-medium shadow-sm">
-                Cargar Catalogo Base
+            {servicesLoaded && services.length === 0 && (
+              <button
+                type="button"
+                onClick={() => void populateBaseData()}
+                disabled={populatingBaseData}
+                className="rounded-lg bg-secondary-container px-6 py-2 font-medium text-on-secondary-container shadow-sm disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {populatingBaseData ? 'Cargando...' : 'Cargar catálogo base'}
               </button>
             )}
           </div>
 
+          {serviceListError && (
+            <div role="alert" className="mb-6 rounded-xl border border-error-container bg-error-container px-4 py-3 text-sm text-error">
+              {serviceListError}
+            </div>
+          )}
+
           {editingService && (
-            <div className="bg-background border border-primary-container p-6 rounded-[16px] shadow-sm mb-8">
-              <h3 className="font-serif text-[18px] mb-4 text-primary">{editingService.id ? 'Editar' : 'Crear'} Servicio</h3>
-              <div className="space-y-4 mb-4">
+            <div className="mb-8 rounded-[16px] border border-primary-container bg-background p-6 shadow-sm">
+              <h3 className="mb-4 font-serif text-[18px] text-primary">{editingService.id ? 'Editar' : 'Nuevo'} servicio</h3>
+              <div className="mb-4 space-y-4">
                 {serviceSaveError && (
                   <div role="alert" className="rounded-xl border border-error-container bg-error-container px-4 py-3 text-sm text-error">
                     {serviceSaveError}
                   </div>
                 )}
-                <input type="text" placeholder="Nombre (ej. Esmaltado)" value={editingService.name || ''} onChange={(e) => { setEditingService({ ...editingService, name: e.target.value }); setServiceSaveError(''); }} className="w-full bg-white border border-outline-variant rounded-xl px-4 py-3" />
                 <label className="block">
-                  <span className="block text-sm font-medium text-primary mb-2">Empleada</span>
+                  <span className="mb-2 block text-sm font-medium text-primary">Nombre</span>
+                  <input
+                    type="text"
+                    placeholder="Ej.: Esmaltado"
+                    maxLength={MAX_SERVICE_NAME_LENGTH}
+                    value={editingService.name || ''}
+                    onChange={(event) => { setEditingService({ ...editingService, name: event.target.value }); setServiceSaveError(''); }}
+                    className="w-full rounded-xl border border-outline-variant bg-white px-4 py-3"
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-2 block text-sm font-medium text-primary">Atiende</span>
                   <select
                     value={editingService.employeeId || DEFAULT_EMPLOYEE_ID}
-                    onChange={(e) => {
-                      const selectedEmployee = findEmployee(e.target.value) || DEFAULT_EMPLOYEE;
+                    onChange={(event) => {
+                      const selectedEmployee = findEmployee(event.target.value) || DEFAULT_EMPLOYEE;
                       setEditingService({
                         ...editingService,
                         employeeId: selectedEmployee.id,
@@ -1718,7 +1771,7 @@ export default function Admin() {
                       });
                       setServiceSaveError('');
                     }}
-                    className="w-full bg-white border border-outline-variant rounded-xl px-4 py-3"
+                    className="w-full rounded-xl border border-outline-variant bg-white px-4 py-3"
                   >
                     {employeeOptions.map((employee) => (
                       <option key={employee.id} value={employee.id}>{employee.name}</option>
@@ -1726,56 +1779,108 @@ export default function Admin() {
                   </select>
                 </label>
                 <div className="flex gap-4">
-                  <input type="text" inputMode="numeric" placeholder="Minutos (ej. 35)" value={editingService.durationMinutes || ''} onChange={(e) => { setEditingService({ ...editingService, durationMinutes: e.target.value }); setServiceSaveError(''); }} className="w-1/2 bg-white border border-outline-variant rounded-xl px-4 py-3" />
-                  <input type="text" inputMode="decimal" placeholder="Precio ($)" value={editingService.price || ''} onChange={(e) => { setEditingService({ ...editingService, price: e.target.value }); setServiceSaveError(''); }} className="w-1/2 bg-white border border-outline-variant rounded-xl px-4 py-3" />
+                  <label className="block w-1/2">
+                    <span className="mb-2 block text-sm font-medium text-primary">Duración (min)</span>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      placeholder="Ej.: 35"
+                      value={editingService.durationMinutes || ''}
+                      onChange={(event) => { setEditingService({ ...editingService, durationMinutes: event.target.value }); setServiceSaveError(''); }}
+                      className="w-full rounded-xl border border-outline-variant bg-white px-4 py-3"
+                    />
+                  </label>
+                  <label className="block w-1/2">
+                    <span className="mb-2 block text-sm font-medium text-primary">Precio ($)</span>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      placeholder="Ej.: 5000"
+                      value={editingService.price || ''}
+                      onChange={(event) => { setEditingService({ ...editingService, price: event.target.value }); setServiceSaveError(''); }}
+                      className="w-full rounded-xl border border-outline-variant bg-white px-4 py-3"
+                    />
+                  </label>
                 </div>
                 <label className="flex items-center gap-2">
-                  <input type="checkbox" checked={editingService.isActive} onChange={(e) => setEditingService({ ...editingService, isActive: e.target.checked })} className="rounded text-primary focus:ring-primary" />
-                  <span className="text-sm">Activo (visible)</span>
+                  <input
+                    type="checkbox"
+                    checked={editingService.isActive ?? true}
+                    onChange={(event) => setEditingService({ ...editingService, isActive: event.target.checked })}
+                    className="rounded text-primary focus:ring-primary"
+                  />
+                  <span className="text-sm">Activo (se puede reservar)</span>
                 </label>
               </div>
               <div className="flex gap-3">
-                <button onClick={saveService} disabled={savingService} className="bg-primary-dim text-white font-medium py-2 px-6 rounded-xl disabled:opacity-60 disabled:cursor-not-allowed">
+                <button type="button" onClick={() => void saveService()} disabled={savingService} className="rounded-xl bg-primary-dim px-6 py-2 font-medium text-white disabled:cursor-not-allowed disabled:opacity-60">
                   {savingService ? 'Guardando...' : 'Guardar'}
                 </button>
-                <button onClick={() => { setEditingService(null); setServiceSaveError(''); }} className="bg-surface-container-highest text-on-surface font-medium py-2 px-6 rounded-xl">Cancelar</button>
+                <button type="button" onClick={() => { setEditingService(null); setServiceSaveError(''); }} className="rounded-xl bg-surface-container-highest px-6 py-2 font-medium text-on-surface">
+                  Cancelar
+                </button>
               </div>
             </div>
           )}
 
+          {servicesLoaded && services.length === 0 && (
+            <p className="mb-4 rounded-xl border border-outline-variant bg-white p-4 text-center text-on-surface-variant">
+              Todavía no hay servicios. Creá uno o cargá el catálogo base.
+            </p>
+          )}
+
           <div className="space-y-4">
-            {services.map((service) => (
-              <div key={service.id} className="bg-background border border-primary-container p-4 rounded-[16px] flex justify-between items-center">
-                <div>
-                  <h4 className="font-sans font-medium text-[15px] text-primary mb-1">{service.name}</h4>
-                  <p className="text-[12px] text-on-surface-variant font-light">Atiende: {getServiceAssignedEmployeeName(service)}</p>
-                  <span className="text-[12px] text-on-surface-variant font-light">{service.durationMinutes} min - ${service.price.toLocaleString('es-AR')}</span>
+            {sortedServices.map((service) => (
+              <div key={service.id} className="flex items-center justify-between gap-4 rounded-[16px] border border-primary-container bg-background p-4">
+                <div className="min-w-0">
+                  <div className="mb-1 flex flex-wrap items-center gap-2">
+                    <h3 className="font-sans text-[15px] font-medium text-primary">{service.name}</h3>
+                    {!service.isActive && (
+                      <span className="rounded bg-surface-container-highest px-2 py-1 text-[10px] font-bold uppercase tracking-[1px] text-on-surface-variant">Oculto</span>
+                    )}
+                  </div>
+                  <p className="text-[12px] font-light text-on-surface-variant">Atiende: {resolveEmployeeName(employeeOptions, service)}</p>
+                  <span className="text-[12px] font-light text-on-surface-variant">
+                    {formatDuration(service.durationMinutes)} · {formatCurrency(service.price)}
+                  </span>
                 </div>
-                <div className="flex gap-2">
-                  <button onClick={() => { setEditingService(toEditingService(service)); setServiceSaveError(''); }} className="p-2 text-primary-dim hover:text-primary transition-colors bg-primary-container rounded-lg"><span className="material-symbols-outlined text-[18px]">edit</span></button>
-                  <button onClick={() => void deleteService(service.id)} className="p-2 text-error bg-error-container rounded-lg"><span className="material-symbols-outlined text-[18px]">delete</span></button>
+                <div className="flex shrink-0 gap-2">
+                  <button
+                    type="button"
+                    aria-label={`Editar ${service.name}`}
+                    onClick={() => { setEditingService(toEditingService(service)); setServiceSaveError(''); }}
+                    className="rounded-lg bg-primary-container p-2 text-primary-dim transition-colors hover:text-primary"
+                  >
+                    <span className="material-symbols-outlined text-[18px]">edit</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Eliminar ${service.name}`}
+                    onClick={() => void deleteService(service)}
+                    className="rounded-lg bg-error-container p-2 text-error"
+                  >
+                    <span className="material-symbols-outlined text-[18px]">delete</span>
+                  </button>
                 </div>
               </div>
             ))}
           </div>
 
-          <div className="mt-8 bg-background border border-primary-container p-6 rounded-[16px] shadow-sm">
-            <h3 className="font-serif text-[18px] mb-4 text-primary">Imagenes por servicio</h3>
-            {serviceImageNotice && (
-              <div role="status" className="mb-4 rounded-xl border border-primary-container bg-primary-container px-4 py-3 text-sm text-primary">
-                {serviceImageNotice}
-              </div>
-            )}
+          {services.length > 0 && (
+            <div className="mt-8 rounded-[16px] border border-primary-container bg-background p-6 shadow-sm">
+              <h3 className="mb-4 font-serif text-[18px] text-primary">Imágenes por servicio</h3>
+              {serviceImageNotice && (
+                <div role="status" className="mb-4 rounded-xl border border-primary-container bg-primary-container px-4 py-3 text-sm text-primary">
+                  {serviceImageNotice}
+                </div>
+              )}
 
-            {services.length === 0 ? (
-              <p className="text-on-surface-variant bg-white border border-outline-variant rounded-xl p-4 text-center">No hay servicios cargados.</p>
-            ) : (
               <div className="divide-y divide-outline-variant border-y border-outline-variant">
-                {services.map((service) => {
+                {sortedServices.map((service) => {
                   const draft = serviceImageDrafts[service.id] || getInitialImageDraft(service);
                   const savedImageUrl = (service.imageUrl || '').trim();
                   const previewUrl = draft.mode === 'url' ? draft.url.trim() : savedImageUrl;
-                  const showPreview = previewUrl && isValidHttpUrl(previewUrl);
+                  const showPreview = isValidHttpUrl(previewUrl);
                   const isSaving = savingImageFor === service.id;
                   const saveLabel = draft.mode === 'upload'
                     ? (isSaving ? 'Subiendo...' : 'Subir y guardar')
@@ -1784,9 +1889,9 @@ export default function Admin() {
                   return (
                     <div key={service.id} className="py-5">
                       <div className="flex flex-col gap-4 md:flex-row md:items-start">
-                        <div className="h-28 w-full md:h-24 md:w-28 shrink-0 overflow-hidden rounded-xl border border-outline-variant bg-surface-container-highest">
+                        <div className="h-28 w-full shrink-0 overflow-hidden rounded-xl border border-outline-variant bg-surface-container-highest md:h-24 md:w-28">
                           {showPreview ? (
-                            <img src={previewUrl} alt={service.name} className="h-full w-full object-cover" referrerPolicy="no-referrer" />
+                            <img src={previewUrl} alt={service.name} className="h-full w-full object-cover" referrerPolicy="no-referrer" loading="lazy" />
                           ) : (
                             <div className="flex h-full w-full items-center justify-center text-on-surface-variant">
                               <span className="material-symbols-outlined text-[32px]">image</span>
@@ -1797,8 +1902,8 @@ export default function Admin() {
                         <div className="min-w-0 flex-1 space-y-3">
                           <div className="flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between">
                             <div>
-                              <h3 className="font-sans text-[15px] font-medium text-primary">{service.name}</h3>
-                              <p className="text-[12px] text-on-surface-variant">{service.durationMinutes} min - ${service.price.toLocaleString('es-AR')}</p>
+                              <h4 className="font-sans text-[15px] font-medium text-primary">{service.name}</h4>
+                              <p className="text-[12px] text-on-surface-variant">{formatDuration(service.durationMinutes)} · {formatCurrency(service.price)}</p>
                             </div>
                             <div className="inline-flex w-full rounded-xl border border-outline-variant bg-white p-1 sm:w-auto">
                               <button
@@ -1821,17 +1926,19 @@ export default function Admin() {
                           {draft.mode === 'url' ? (
                             <input
                               type="url"
+                              aria-label={`Link de la imagen de ${service.name}`}
                               value={draft.url}
-                              onChange={(e) => updateServiceImageDraft(service.id, { url: e.target.value })}
-                              className="w-full bg-white border border-outline-variant focus:border-primary focus:ring-0 rounded-xl px-4 py-3 text-on-surface"
+                              onChange={(event) => updateServiceImageDraft(service.id, { url: event.target.value })}
+                              className="w-full rounded-xl border border-outline-variant bg-white px-4 py-3 text-on-surface focus:border-primary focus:ring-0"
                               placeholder="https://..."
                             />
                           ) : (
                             <div className="space-y-2">
                               <input
                                 type="file"
-                                accept="image/jpeg,image/png,image/webp"
-                                onChange={(e) => updateServiceImageDraft(service.id, { file: e.target.files?.[0] || null })}
+                                aria-label={`Foto de ${service.name}`}
+                                accept={IMAGE_ACCEPT}
+                                onChange={(event) => updateServiceImageDraft(service.id, { file: event.target.files?.[0] || null })}
                                 className="w-full rounded-xl border border-outline-variant bg-white px-4 py-3 text-sm text-on-surface file:mr-4 file:rounded-lg file:border-0 file:bg-primary-container file:px-3 file:py-2 file:text-sm file:font-medium file:text-primary"
                               />
                               {draft.file && (
@@ -1850,7 +1957,7 @@ export default function Admin() {
                             type="button"
                             onClick={() => void saveServiceImage(service)}
                             disabled={isSaving}
-                            className="bg-primary-dim text-white py-3 px-6 rounded-xl font-medium w-full sm:w-auto disabled:opacity-60 disabled:cursor-not-allowed"
+                            className="w-full rounded-xl bg-primary-dim px-6 py-3 font-medium text-white disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
                           >
                             {saveLabel}
                           </button>
@@ -1860,29 +1967,30 @@ export default function Admin() {
                   );
                 })}
               </div>
-            )}
-          </div>
+            </div>
+          )}
         </div>
       )}
 
       {tab === 'turnos' && (
         <div className="space-y-4">
-          <div className="bg-background border border-primary-container p-5 rounded-[16px] shadow-sm">
+          <div className="rounded-[16px] border border-primary-container bg-background p-5 shadow-sm">
             <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
               <div>
-                <h2 className="font-serif text-[20px] text-primary">Turnos del dia</h2>
-                <p className="text-sm text-on-surface-variant mt-1">
-                  {selectedDateAppointments.length} turno{selectedDateAppointments.length === 1 ? '' : 's'} para el {selectedAppointmentsDateLabel}.
+                <h2 className="font-serif text-[20px] text-primary">Turnos del día</h2>
+                <p className="mt-1 text-sm text-on-surface-variant">
+                  {pluralize(selectedDateAppointments.length, 'turno', 'turnos')} para el {selectedAppointmentsDateLabel}.
                 </p>
               </div>
               <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
                 <div className="inline-flex items-center rounded-xl border border-outline-variant bg-white p-1">
                   <button
                     type="button"
+                    aria-label="Día anterior"
                     onClick={() => changeSelectedAppointmentsDate(shiftDateKey(selectedAppointmentsDate, -1))}
                     className="rounded-lg px-3 py-2 text-sm font-medium text-on-surface-variant hover:bg-surface-container-highest"
                   >
-                    <span className="material-symbols-outlined text-[18px] align-middle">chevron_left</span>
+                    <span className="material-symbols-outlined align-middle text-[18px]">chevron_left</span>
                   </button>
                   <button
                     type="button"
@@ -1893,24 +2001,31 @@ export default function Admin() {
                   </button>
                   <button
                     type="button"
+                    aria-label="Día siguiente"
                     onClick={() => changeSelectedAppointmentsDate(shiftDateKey(selectedAppointmentsDate, 1))}
                     className="rounded-lg px-3 py-2 text-sm font-medium text-on-surface-variant hover:bg-surface-container-highest"
                   >
-                    <span className="material-symbols-outlined text-[18px] align-middle">chevron_right</span>
+                    <span className="material-symbols-outlined align-middle text-[18px]">chevron_right</span>
                   </button>
                 </div>
                 <label className="block">
-                  <span className="block text-sm font-medium text-primary mb-2">Fecha</span>
+                  <span className="mb-2 block text-sm font-medium text-primary">Fecha</span>
                   <input
                     type="date"
                     value={selectedAppointmentsDate}
-                    onChange={(e) => changeSelectedAppointmentsDate(e.target.value || getTodayDateKey())}
-                    className="w-full bg-white border border-outline-variant rounded-xl px-4 py-3"
+                    onChange={(event) => changeSelectedAppointmentsDate(event.target.value || getTodayDateKey())}
+                    className="w-full rounded-xl border border-outline-variant bg-white px-4 py-3"
                   />
                 </label>
               </div>
             </div>
           </div>
+
+          {appointmentActionError && (
+            <div role="alert" className="rounded-xl border border-error-container bg-error-container px-4 py-3 text-sm text-error">
+              {appointmentActionError}
+            </div>
+          )}
 
           {selectedDateAppointments.map((appointment) => {
             const isEditing = editingAppointmentId === appointment.id && editingAppointmentDraft !== null;
@@ -1919,27 +2034,34 @@ export default function Admin() {
             const draftEmployee = draft ? resolveDraftEmployee(draft, appointment) : null;
             const selectedServiceMissing = Boolean(draft && draftService && !services.some((service) => service.id === draft.serviceId));
             const selectedEmployeeMissing = Boolean(draft && draftEmployee && !employeeOptions.some((employee) => employee.id === draft.employeeId));
-            const draftEndTime = draft && draftService && isValidDateKey(draft.date) && isValidTimeValue(draft.startTime)
-              ? format(addMinutes(parse(draft.startTime, 'HH:mm', parseDateKey(draft.date)), draftService.durationMinutes), 'HH:mm')
+            const draftKeepsService = Boolean(draft && draft.serviceId === appointment.serviceId);
+            const draftDuration = draftService ? (draftKeepsService ? appointment.durationMinutes : draftService.durationMinutes) : null;
+            const draftPrice = draftService ? (draftKeepsService ? appointment.price : draftService.price) : null;
+            const draftEndTime = draft && draftDuration && isValidTimeValue(draft.startTime)
+              ? addMinutesToTime(draft.startTime, draftDuration)
               : null;
+            const isUpdating = updatingAppointmentId === appointment.id;
 
             return (
-              <div key={appointment.id} className={`p-4 rounded-[16px] border ${appointment.status === 'pending' ? 'bg-background border-outline-variant shadow-sm' : appointment.status === 'confirmed' ? 'bg-primary-container border-primary-dim' : 'bg-surface-container-highest border-transparent opacity-80'}`}>
+              <div key={appointment.id} className={`rounded-[16px] border p-4 ${appointment.status === 'pending' ? 'border-outline-variant bg-background shadow-sm' : appointment.status === 'confirmed' ? 'border-primary-dim bg-primary-container' : 'border-transparent bg-surface-container-highest opacity-80'}`}>
                 <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
                   <div>
                     <p className="font-serif text-[18px] tracking-tight text-primary">{appointment.clientFirstName} {appointment.clientLastName}</p>
-                    <p className="text-[13px] text-on-surface-variant font-medium">{appointment.serviceName}</p>
-                    <p className="text-[12px] text-on-surface-variant">Atiende: {getEmployeeNameWithFallback(appointment)}</p>
+                    <p className="text-[13px] font-medium text-on-surface-variant">{appointment.serviceName}</p>
+                    <p className="text-[12px] text-on-surface-variant">Atiende: {resolveEmployeeName(employeeOptions, appointment)}</p>
                   </div>
                   <div className="md:text-right">
-                    <p className="font-bold text-[14px] text-primary">{formatDateKeyLabel(appointment.date)}</p>
-                    <p className="text-[12px] text-on-surface-variant font-medium">{appointment.startTime} - {appointment.endTime}</p>
-                    <p className="text-[12px] text-on-surface-variant">Senia actual: ${appointment.depositAmount.toLocaleString('es-AR')}</p>
+                    <p className="text-[14px] font-bold text-primary">{formatDateKeyShort(appointment.date)}</p>
+                    <p className="text-[12px] font-medium text-on-surface-variant">{appointment.startTime} a {appointment.endTime}</p>
+                    <p className="text-[12px] text-on-surface-variant">
+                      {formatCurrency(appointment.price)}
+                      {appointment.depositAmount > 0 ? ` · Seña ${formatCurrency(appointment.depositAmount)}` : ''}
+                    </p>
                   </div>
                 </div>
 
-                <div className="flex flex-col gap-3 mt-4 lg:flex-row lg:items-center lg:justify-between">
-                  <span className="text-[10px] uppercase tracking-[2px] font-bold px-2 py-1 rounded bg-white text-primary w-fit">
+                <div className="mt-4 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+                  <span className="w-fit rounded bg-white px-2 py-1 text-[10px] font-bold uppercase tracking-[2px] text-primary">
                     {APPOINTMENT_STATUS_LABELS[appointment.status]}
                   </span>
                   <div className="flex flex-wrap gap-2">
@@ -1948,8 +2070,8 @@ export default function Admin() {
                         key={status}
                         type="button"
                         onClick={() => void actAppt(appointment.id, status)}
-                        disabled={appointment.status === status}
-                        className={`text-xs font-medium px-4 py-2 rounded-lg transition-colors disabled:opacity-60 disabled:cursor-not-allowed ${appointment.status === status ? 'bg-white text-on-surface border border-outline-variant' : status === 'confirmed' ? 'bg-primary-dim text-white hover:opacity-90' : status === 'cancelled' ? 'bg-white text-on-surface border border-outline-variant hover:bg-surface-container-highest' : 'bg-secondary-container text-on-secondary-container hover:opacity-90'}`}
+                        disabled={appointment.status === status || isUpdating}
+                        className={`rounded-lg px-4 py-2 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${appointment.status === status ? 'border border-outline-variant bg-white text-on-surface' : status === 'confirmed' ? 'bg-primary-dim text-white hover:opacity-90' : status === 'cancelled' ? 'border border-outline-variant bg-white text-on-surface hover:bg-surface-container-highest' : 'bg-secondary-container text-on-secondary-container hover:opacity-90'}`}
                       >
                         {APPOINTMENT_STATUS_LABELS[status]}
                       </button>
@@ -1957,7 +2079,7 @@ export default function Admin() {
                     <button
                       type="button"
                       onClick={() => (isEditing ? resetAppointmentEditor() : beginAppointmentEdit(appointment))}
-                      className="text-xs bg-primary-container text-primary font-medium px-4 py-2 rounded-lg hover:opacity-90 transition-opacity"
+                      className="rounded-lg bg-primary-container px-4 py-2 text-xs font-medium text-primary transition-opacity hover:opacity-90"
                     >
                       {isEditing ? 'Cerrar' : 'Editar'}
                     </button>
@@ -1965,7 +2087,7 @@ export default function Admin() {
                 </div>
 
                 {isEditing && draft && (
-                  <div className="mt-4 border-t border-outline-variant pt-4 space-y-4">
+                  <div className="mt-4 space-y-4 border-t border-outline-variant pt-4">
                     {appointmentSaveError && (
                       <div role="alert" className="rounded-xl border border-error-container bg-error-container px-4 py-3 text-sm text-error">
                         {appointmentSaveError}
@@ -1974,47 +2096,49 @@ export default function Admin() {
 
                     <div className="grid gap-4 md:grid-cols-2">
                       <label className="block">
-                        <span className="block text-sm font-medium text-primary mb-2">Nombre</span>
+                        <span className="mb-2 block text-sm font-medium text-primary">Nombre</span>
                         <input
                           type="text"
+                          maxLength={MAX_CLIENT_NAME_LENGTH}
                           value={draft.clientFirstName}
-                          onChange={(e) => updateAppointmentDraft({ clientFirstName: e.target.value })}
-                          className="w-full bg-white border border-outline-variant rounded-xl px-4 py-3"
+                          onChange={(event) => updateAppointmentDraft({ clientFirstName: event.target.value })}
+                          className="w-full rounded-xl border border-outline-variant bg-white px-4 py-3"
                         />
                       </label>
                       <label className="block">
-                        <span className="block text-sm font-medium text-primary mb-2">Apellido</span>
+                        <span className="mb-2 block text-sm font-medium text-primary">Apellido</span>
                         <input
                           type="text"
+                          maxLength={MAX_CLIENT_NAME_LENGTH}
                           value={draft.clientLastName}
-                          onChange={(e) => updateAppointmentDraft({ clientLastName: e.target.value })}
-                          className="w-full bg-white border border-outline-variant rounded-xl px-4 py-3"
+                          onChange={(event) => updateAppointmentDraft({ clientLastName: event.target.value })}
+                          className="w-full rounded-xl border border-outline-variant bg-white px-4 py-3"
                         />
                       </label>
                       <label className="block md:col-span-2">
-                        <span className="block text-sm font-medium text-primary mb-2">Servicio</span>
+                        <span className="mb-2 block text-sm font-medium text-primary">Servicio</span>
                         <select
                           value={draft.serviceId}
-                          onChange={(e) => updateAppointmentDraft({ serviceId: e.target.value })}
-                          className="w-full bg-white border border-outline-variant rounded-xl px-4 py-3"
+                          onChange={(event) => updateAppointmentDraft({ serviceId: event.target.value })}
+                          className="w-full rounded-xl border border-outline-variant bg-white px-4 py-3"
                         >
                           {selectedServiceMissing && draftService && (
-                            <option value={draft.serviceId}>{draftService.name} (fuera del catalogo)</option>
+                            <option value={draft.serviceId}>{draftService.name} (fuera del catálogo)</option>
                           )}
                           {sortedServices.map((service) => (
-                            <option key={service.id} value={service.id}>{service.name}</option>
+                            <option key={service.id} value={service.id}>{service.name}{service.isActive ? '' : ' (oculto)'}</option>
                           ))}
                         </select>
                       </label>
                       <label className="block">
-                        <span className="block text-sm font-medium text-primary mb-2">Empleada</span>
+                        <span className="mb-2 block text-sm font-medium text-primary">Atiende</span>
                         <select
                           value={draft.employeeId}
-                          onChange={(e) => updateAppointmentDraft({ employeeId: e.target.value })}
-                          className="w-full bg-white border border-outline-variant rounded-xl px-4 py-3"
+                          onChange={(event) => updateAppointmentDraft({ employeeId: event.target.value })}
+                          className="w-full rounded-xl border border-outline-variant bg-white px-4 py-3"
                         >
                           {selectedEmployeeMissing && draftEmployee && (
-                            <option value={draft.employeeId}>{draftEmployee.name} (sin ficha activa)</option>
+                            <option value={draft.employeeId}>{draftEmployee.name} (ya no está en Empleadas)</option>
                           )}
                           {employeeOptions.map((employee) => (
                             <option key={employee.id} value={employee.id}>{employee.name}</option>
@@ -2022,11 +2146,11 @@ export default function Admin() {
                         </select>
                       </label>
                       <label className="block">
-                        <span className="block text-sm font-medium text-primary mb-2">Estado</span>
+                        <span className="mb-2 block text-sm font-medium text-primary">Estado</span>
                         <select
                           value={draft.status}
-                          onChange={(e) => updateAppointmentDraft({ status: e.target.value as Appointment['status'] })}
-                          className="w-full bg-white border border-outline-variant rounded-xl px-4 py-3"
+                          onChange={(event) => updateAppointmentDraft({ status: event.target.value as Appointment['status'] })}
+                          className="w-full rounded-xl border border-outline-variant bg-white px-4 py-3"
                         >
                           {(['pending', 'confirmed', 'cancelled'] as const).map((status) => (
                             <option key={status} value={status}>{APPOINTMENT_STATUS_LABELS[status]}</option>
@@ -2034,29 +2158,30 @@ export default function Admin() {
                         </select>
                       </label>
                       <label className="block">
-                        <span className="block text-sm font-medium text-primary mb-2">Fecha</span>
+                        <span className="mb-2 block text-sm font-medium text-primary">Fecha</span>
                         <input
                           type="date"
                           value={draft.date}
-                          onChange={(e) => updateAppointmentDraft({ date: e.target.value })}
-                          className="w-full bg-white border border-outline-variant rounded-xl px-4 py-3"
+                          onChange={(event) => updateAppointmentDraft({ date: event.target.value })}
+                          className="w-full rounded-xl border border-outline-variant bg-white px-4 py-3"
                         />
                       </label>
                       <label className="block">
-                        <span className="block text-sm font-medium text-primary mb-2">Hora de inicio</span>
+                        <span className="mb-2 block text-sm font-medium text-primary">Hora de inicio</span>
                         <input
                           type="time"
-                          step={1800}
+                          step={900}
                           value={draft.startTime}
-                          onChange={(e) => updateAppointmentDraft({ startTime: e.target.value })}
-                          className="w-full bg-white border border-outline-variant rounded-xl px-4 py-3"
+                          onChange={(event) => updateAppointmentDraft({ startTime: event.target.value })}
+                          className="w-full rounded-xl border border-outline-variant bg-white px-4 py-3"
                         />
                       </label>
                     </div>
 
-                    {draftService && draftEndTime && (
+                    {draftDuration !== null && draftEndTime && (
                       <div className="rounded-xl border border-outline-variant bg-white px-4 py-3 text-sm text-on-surface-variant">
-                        Finaliza a las <span className="font-medium text-on-surface">{draftEndTime}</span> - {draftService.durationMinutes} min - ${draftService.price.toLocaleString('es-AR')}
+                        Termina a las <span className="font-medium text-on-surface">{draftEndTime}</span> · {formatDuration(draftDuration)} · {formatCurrency(draftPrice)}
+                        {!draftKeepsService && <span className="block text-xs">Al cambiar el servicio se actualizan el precio y la duración.</span>}
                       </div>
                     )}
 
@@ -2065,14 +2190,14 @@ export default function Admin() {
                         type="button"
                         onClick={() => void saveAppointment()}
                         disabled={savingAppointment}
-                        className="bg-primary-dim text-white font-medium py-2 px-6 rounded-xl disabled:opacity-60 disabled:cursor-not-allowed"
+                        className="rounded-xl bg-primary-dim px-6 py-2 font-medium text-white disabled:cursor-not-allowed disabled:opacity-60"
                       >
                         {savingAppointment ? 'Guardando...' : 'Guardar cambios'}
                       </button>
                       <button
                         type="button"
                         onClick={resetAppointmentEditor}
-                        className="bg-surface-container-highest text-on-surface font-medium py-2 px-6 rounded-xl"
+                        className="rounded-xl bg-surface-container-highest px-6 py-2 font-medium text-on-surface"
                       >
                         Cancelar
                       </button>
@@ -2084,8 +2209,8 @@ export default function Admin() {
           })}
 
           {selectedDateAppointments.length === 0 && (
-            <p className="text-on-surface-variant bg-white border border-outline-variant rounded-xl p-4 text-center">
-              No hay turnos registrados para el {selectedAppointmentsDateLabel}.
+            <p className="rounded-xl border border-outline-variant bg-white p-4 text-center text-on-surface-variant">
+              No hay turnos para el {selectedAppointmentsDateLabel}.
             </p>
           )}
         </div>

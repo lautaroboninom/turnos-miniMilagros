@@ -1,11 +1,13 @@
 import { useMemo, useState } from 'react';
 import { addDays, addWeeks, format, startOfWeek, subWeeks } from 'date-fns';
 import { es } from 'date-fns/locale';
-import type {
-  Appointment,
-  GalleryImage,
-  Service,
-  ShareBackgroundImageSourceType,
+import {
+  DEFAULT_EMPLOYEE_ID,
+  type Appointment,
+  type Employee,
+  type GalleryImage,
+  type Service,
+  type ShareBackgroundImageSourceType,
 } from '../types';
 import {
   buildShareWeekAvailability,
@@ -24,10 +26,15 @@ import {
   getAvailabilityWindow,
   normalizeShareBackgroundOverlayOpacity,
 } from '../lib/studioSettings';
+import { getEmployeeIdWithFallback } from '../lib/employees';
+import { capitalize } from '../lib/format';
+import { IMAGE_ACCEPT } from '../lib/images';
 
 type ShareWeekPreviewProps = {
   services: Service[];
   appointments: Appointment[];
+  /** Si hay más de una, se puede elegir de quién es la placa. */
+  employees?: Employee[];
   galleryImages?: GalleryImage[];
   slotTimes?: string[];
   availabilityStartTime?: string;
@@ -45,11 +52,9 @@ type ShareWeekPreviewProps = {
   onShareBackgroundOverlayOpacityChange: (opacity: number) => void;
   onShareBackgroundUpload: (file: File | null) => void | Promise<void>;
   uploadingBackgroundImage?: boolean;
-  onSaveShareSettings: () => void | Promise<void>;
-  savingShareSettings?: boolean;
-  shareSettingsSaveNotice?: string;
-  shareSettingsSaveError?: string;
-  shareSettingsValidationError?: string;
+  backgroundError?: string;
+  /** Avisos que no impiden guardar (por ejemplo, horarios fuera del horario de atención). */
+  warnings?: string[];
 };
 
 type BackgroundChoice = {
@@ -57,8 +62,6 @@ type BackgroundChoice = {
   label: string;
   caption: string;
 };
-
-const capitalize = (value: string) => value.charAt(0).toUpperCase() + value.slice(1);
 
 const formatWeekRange = (weekStart: Date) => {
   const weekEnd = addDays(weekStart, 5);
@@ -96,12 +99,13 @@ const getBackgroundSourceLabel = (sourceType?: ShareBackgroundImageSourceType) =
   if (sourceType === 'library') return 'Biblioteca';
   if (sourceType === 'upload') return 'Subida';
   if (sourceType === 'url') return 'Link';
-  return 'Automatica';
+  return 'Automática';
 };
 
 export default function ShareWeekPreview({
   services,
   appointments,
+  employees = [],
   galleryImages,
   slotTimes,
   availabilityStartTime,
@@ -115,15 +119,24 @@ export default function ShareWeekPreview({
   onShareBackgroundOverlayOpacityChange,
   onShareBackgroundUpload,
   uploadingBackgroundImage = false,
-  onSaveShareSettings,
-  savingShareSettings = false,
-  shareSettingsSaveNotice = '',
-  shareSettingsSaveError = '',
-  shareSettingsValidationError = '',
+  backgroundError = '',
+  warnings = [],
 }: ShareWeekPreviewProps) {
   const [weekStart, setWeekStart] = useState(() => startOfWeek(new Date(), { weekStartsOn: 1 }));
   const [newSlotTime, setNewSlotTime] = useState('');
   const [slotTimeInputError, setSlotTimeInputError] = useState('');
+  const [selectedEmployeeId, setSelectedEmployeeId] = useState(DEFAULT_EMPLOYEE_ID);
+
+  const hasManyEmployees = employees.length > 1;
+  const selectedEmployee = employees.find((employee) => employee.id === selectedEmployeeId)
+    ?? employees.find((employee) => employee.id === DEFAULT_EMPLOYEE_ID)
+    ?? employees[0];
+  const activeEmployeeId = selectedEmployee?.id ?? DEFAULT_EMPLOYEE_ID;
+  // La placa muestra la agenda de una sola empleada.
+  const employeeAppointments = useMemo(
+    () => appointments.filter((appointment) => getEmployeeIdWithFallback(appointment) === activeEmployeeId),
+    [activeEmployeeId, appointments],
+  );
 
   const normalizedSlotTimes = useMemo(() => normalizeShareSlotTimes(slotTimes), [slotTimes]);
   const hasManySlotTimes = normalizedSlotTimes.length > 6;
@@ -157,7 +170,7 @@ export default function ShareWeekPreview({
       choices.set(src, {
         src,
         label: image.alt.trim() || `Trabajo ${index + 1}`,
-        caption: 'Galeria',
+        caption: 'Galería',
       });
     });
 
@@ -168,11 +181,11 @@ export default function ShareWeekPreview({
     () => buildShareWeekAvailability(
       weekStart,
       SHARE_SLOT_DURATION_MINUTES,
-      appointments,
+      employeeAppointments,
       normalizedSlotTimes,
       availabilityWindow,
     ),
-    [appointments, availabilityWindow, normalizedSlotTimes, weekStart],
+    [employeeAppointments, availabilityWindow, normalizedSlotTimes, weekStart],
   );
 
   const updateSlotTimes = (nextSlotTimes: string[]) => {
@@ -182,17 +195,17 @@ export default function ShareWeekPreview({
 
   const addSlotTime = () => {
     if (!isValidTimeValue(newSlotTime)) {
-      setSlotTimeInputError('Elegi un horario valido.');
+      setSlotTimeInputError('Elegí un horario válido.');
       return;
     }
 
     if (normalizedSlotTimes.includes(newSlotTime)) {
-      setSlotTimeInputError('Ese horario ya esta.');
+      setSlotTimeInputError('Ese horario ya está.');
       return;
     }
 
     if (normalizedSlotTimes.length >= MAX_SHARE_SLOT_TIMES) {
-      setSlotTimeInputError(`Maximo ${MAX_SHARE_SLOT_TIMES} horarios.`);
+      setSlotTimeInputError(`Podés tener hasta ${MAX_SHARE_SLOT_TIMES} horarios.`);
       return;
     }
 
@@ -202,7 +215,7 @@ export default function ShareWeekPreview({
 
   const removeSlotTime = (time: string) => {
     if (normalizedSlotTimes.length <= 1) {
-      setSlotTimeInputError('Deja al menos un horario.');
+      setSlotTimeInputError('Dejá al menos un horario.');
       return;
     }
 
@@ -212,11 +225,6 @@ export default function ShareWeekPreview({
   const resetSlotTimes = () => {
     setNewSlotTime('');
     updateSlotTimes([...SHARE_SLOT_TIMES]);
-  };
-
-  const saveShareSettings = () => {
-    if (shareSettingsValidationError) return;
-    void onSaveShareSettings();
   };
 
   const backgroundSourceLabel = getBackgroundSourceLabel(shareBackgroundImageSourceType);
@@ -230,7 +238,7 @@ export default function ShareWeekPreview({
         <div>
           <h2 className="font-serif text-[18px] text-primary">Compartir turnos</h2>
           <p className="mt-1 text-sm text-on-surface-variant">
-            Configura la disponibilidad real, la placa y el fondo del compartir.
+            Armá la placa con los horarios libres de la semana para compartir en historias. Los cambios se guardan solos.
           </p>
         </div>
 
@@ -238,7 +246,7 @@ export default function ShareWeekPreview({
           <div className="mb-4">
             <h3 className="text-sm font-medium text-primary">Disponibilidad real</h3>
             <p className="mt-1 text-xs text-on-surface-variant">
-              Si queres ofrecer 20hs en una placa de 30 min, el cierre debe ser al menos 20:30.
+              Es el mismo horario de la reserva online. Para ofrecer 20hs en la placa (turnos de 30 min), el cierre tiene que ser 20:30 o más tarde.
             </p>
           </div>
 
@@ -278,7 +286,7 @@ export default function ShareWeekPreview({
             <div>
               <h3 className="text-sm font-medium text-primary">Horarios de la placa</h3>
               <p className="mt-1 text-xs text-on-surface-variant">
-                Estos horarios se muestran en la historia y deben entrar completos dentro del rango real.
+                Se muestran en la historia. Los que quedan fuera del horario de atención aparecen como no disponibles.
               </p>
             </div>
             <button
@@ -345,7 +353,7 @@ export default function ShareWeekPreview({
           <div className="mb-4">
             <h3 className="text-sm font-medium text-primary">Fondo de compartir</h3>
             <p className="mt-1 text-xs text-on-surface-variant">
-              Podes elegir una foto ya cargada, pegar un link o subir una nueva.
+              Podés elegir una foto ya cargada, pegar un link o subir una nueva.
             </p>
           </div>
 
@@ -421,8 +429,14 @@ export default function ShareWeekPreview({
               <span className="mb-2 block text-sm font-medium text-primary">Subir nueva foto</span>
               <input
                 type="file"
-                accept="image/jpeg,image/png,image/webp"
-                onChange={(event) => void onShareBackgroundUpload(event.target.files?.[0] ?? null)}
+                accept={IMAGE_ACCEPT}
+                disabled={uploadingBackgroundImage}
+                onChange={(event) => {
+                  const file = event.target.files?.[0] ?? null;
+                  // Permite volver a elegir el mismo archivo.
+                  event.target.value = '';
+                  void onShareBackgroundUpload(file);
+                }}
                 className="w-full rounded-xl border border-outline-variant bg-white px-4 py-3 text-sm text-on-surface file:mr-4 file:rounded-lg file:border-0 file:bg-primary-container file:px-3 file:py-2 file:text-sm file:font-medium file:text-primary"
               />
             </label>
@@ -430,6 +444,9 @@ export default function ShareWeekPreview({
 
           {uploadingBackgroundImage && (
             <p className="mt-3 text-sm text-on-surface-variant">Subiendo fondo...</p>
+          )}
+          {backgroundError && (
+            <p role="alert" className="mt-3 text-sm text-error">{backgroundError}</p>
           )}
 
           <div className="mt-5">
@@ -449,33 +466,29 @@ export default function ShareWeekPreview({
           </div>
         </div>
 
-        {shareSettingsValidationError && (
-          <div role="alert" className="rounded-xl border border-error-container bg-error-container px-4 py-3 text-sm text-error">
-            {shareSettingsValidationError}
+        {warnings.map((warning) => (
+          <div key={warning} role="status" className="rounded-xl border border-outline-variant bg-surface-container-lowest px-4 py-3 text-sm text-on-surface-variant">
+            {warning}
           </div>
-        )}
-        {shareSettingsSaveNotice && (
-          <div role="status" className="rounded-xl border border-primary-container bg-primary-container px-4 py-3 text-sm text-primary">
-            {shareSettingsSaveNotice}
-          </div>
-        )}
-        {shareSettingsSaveError && (
-          <div role="alert" className="rounded-xl border border-error-container bg-error-container px-4 py-3 text-sm text-error">
-            {shareSettingsSaveError}
-          </div>
-        )}
-
-        <button
-          type="button"
-          onClick={saveShareSettings}
-          disabled={savingShareSettings || !!shareSettingsValidationError}
-          className="h-11 rounded-xl bg-primary-dim px-4 text-sm font-medium text-white disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          {savingShareSettings ? 'Guardando...' : 'Guardar Compartir'}
-        </button>
+        ))}
       </div>
 
       <div className="mx-auto w-full max-w-[360px]">
+        {hasManyEmployees && (
+          <label className="mb-4 block">
+            <span className="mb-1 block text-xs font-medium text-on-surface-variant">Agenda de</span>
+            <select
+              value={activeEmployeeId}
+              onChange={(event) => setSelectedEmployeeId(event.target.value)}
+              className="h-11 w-full rounded-xl border border-outline-variant bg-white px-4 text-on-surface focus:border-primary focus:ring-0"
+            >
+              {employees.map((employee) => (
+                <option key={employee.id} value={employee.id}>{employee.name}</option>
+              ))}
+            </select>
+          </label>
+        )}
+
         <div className="flex items-center justify-between gap-3 pb-4">
           <button
             type="button"
@@ -530,6 +543,9 @@ export default function ShareWeekPreview({
               <p className="text-[14px] font-medium tracking-wide text-white/90">{formatWeekRange(weekStart)}</p>
               <h3 className="font-serif text-[36px] leading-none text-white">Turnos</h3>
               <p className="font-serif text-[25px] italic leading-none text-white">de la semana</p>
+              {hasManyEmployees && selectedEmployee && (
+                <p className="mt-2 text-[15px] font-medium tracking-wide text-white/90">con {selectedEmployee.name}</p>
+              )}
             </div>
 
             <div className={`flex flex-1 flex-col justify-center ${hasManySlotTimes ? 'gap-3' : 'gap-4'}`}>

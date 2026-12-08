@@ -1,5 +1,7 @@
 import { addDays, addMinutes, format, getDay, isBefore, parse } from 'date-fns';
 import type { Appointment } from '../types';
+import { getDateKey } from './dates';
+import { getEmployeeIdWithFallback } from './employees';
 
 export const BUSINESS_START_TIME = '08:00';
 export const BUSINESS_END_TIME = '19:00';
@@ -35,9 +37,7 @@ export interface ShareDayAvailability {
   slots: ShareSlot[];
 }
 
-const BLOCKING_STATUSES: Appointment['status'][] = ['pending', 'confirmed'];
-
-export const getDateKey = (date: Date) => format(date, 'yyyy-MM-dd');
+export const BLOCKING_STATUSES: Appointment['status'][] = ['pending', 'confirmed'];
 
 export const isBusinessDay = (date: Date) => getDay(date) !== 0;
 
@@ -54,6 +54,53 @@ export const isValidTimeValue = (time: unknown): time is string => (
 export const getTimeValueMinutes = (time: string) => {
   const [hours, minutes] = time.split(':').map(Number);
   return hours * 60 + minutes;
+};
+
+/** Suma minutos a una hora HH:mm. Si pasa la medianoche devuelve un valor inválido (ej. 24:30). */
+export const addMinutesToTime = (time: string, minutes: number) => {
+  const total = getTimeValueMinutes(time) + Math.round(minutes);
+  const hours = Math.floor(total / 60);
+  const remainingMinutes = total % 60;
+  return `${String(hours).padStart(2, '0')}:${String(remainingMinutes).padStart(2, '0')}`;
+};
+
+export type OverlapCandidate = {
+  date: string;
+  employeeId: string;
+  startTime: string;
+  endTime: string;
+  /** ID del turno que se está editando, para no compararlo consigo mismo. */
+  excludeId?: string;
+};
+
+export type OverlapAppointment = AvailabilityAppointment & {
+  id?: string;
+  employeeId?: string;
+};
+
+/** Primer turno activo (pendiente o confirmado) de la misma empleada que se superpone con el horario. */
+export const findOverlappingAppointment = <T extends OverlapAppointment>(
+  appointments: T[],
+  candidate: OverlapCandidate,
+): T | undefined => {
+  if (!isValidTimeValue(candidate.startTime) || !isValidTimeValue(candidate.endTime)) {
+    return undefined;
+  }
+
+  const candidateStart = getTimeValueMinutes(candidate.startTime);
+  const candidateEnd = getTimeValueMinutes(candidate.endTime);
+
+  return appointments.find((appointment) => {
+    if (candidate.excludeId && appointment.id === candidate.excludeId) return false;
+    if (appointment.date && appointment.date !== candidate.date) return false;
+    if (getEmployeeIdWithFallback(appointment) !== candidate.employeeId) return false;
+    if (!isBlockingAppointment(appointment)) return false;
+    if (!isValidTimeValue(appointment.startTime) || !isValidTimeValue(appointment.endTime)) return false;
+
+    const appointmentStart = getTimeValueMinutes(appointment.startTime);
+    const appointmentEnd = getTimeValueMinutes(appointment.endTime);
+    return candidateStart < appointmentEnd && appointmentStart < candidateEnd;
+  });
 };
 
 export const normalizeShareSlotTimes = (slotTimes: unknown): string[] => {
@@ -139,22 +186,6 @@ export const getSlotStatus = (
   ));
 
   return hasOverlap ? 'booked' : 'free';
-};
-
-export const getCandidateSlotTimesForDate = (date: Date, durationMinutes: number) => {
-  const slots: string[] = [];
-  let current = parseTimeForDate(date, DEFAULT_AVAILABILITY_WINDOW.startTime);
-  const close = parseTimeForDate(date, DEFAULT_AVAILABILITY_WINDOW.endTime);
-
-  while (isBefore(current, close)) {
-    const time = format(current, 'HH:mm');
-    if (slotFitsWithinAvailabilityWindow(time, durationMinutes)) {
-      slots.push(time);
-    }
-    current = addMinutes(current, SLOT_INTERVAL_MINUTES);
-  }
-
-  return slots;
 };
 
 export const getCandidateSlotTimesForDateWithinWindow = (

@@ -1,6 +1,5 @@
 import { initializeApp } from 'firebase/app';
 import {
-  createUserWithEmailAndPassword,
   getAuth,
   getRedirectResult,
   GoogleAuthProvider,
@@ -9,7 +8,7 @@ import {
   signInWithRedirect,
   signOut,
 } from 'firebase/auth';
-import { getFirestore } from 'firebase/firestore';
+import { doc, getDoc, getFirestore } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../firebase-applet-config.json';
 import type { Appointment } from './types';
@@ -72,7 +71,7 @@ const toFirestoreValue = (value: unknown): Record<string, unknown> => {
       return {
         mapValue: {
           fields: Object.fromEntries(
-            Object.entries(value).map(([key, entry]) => [key, toFirestoreValue(entry)]),
+            Object.entries(value as Record<string, unknown>).map(([key, entry]) => [key, toFirestoreValue(entry)]),
           ),
         },
       };
@@ -81,7 +80,7 @@ const toFirestoreValue = (value: unknown): Record<string, unknown> => {
   }
 };
 
-const buildPublicAppointmentDocumentId = () => {
+export const createAppointmentId = () => {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return `appt-${crypto.randomUUID().replace(/-/g, '')}`;
   }
@@ -89,9 +88,12 @@ const buildPublicAppointmentDocumentId = () => {
   return `appt-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 };
 
-const savePendingAppointmentWithRest = async (appointment: PendingAppointmentPayload) => {
-  const documentId = buildPublicAppointmentDocumentId();
-  const endpoint = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}/documents/${APPOINTMENTS_COLLECTION}/${documentId}?key=${firebaseConfig.apiKey}`;
+/**
+ * Crea el documento por REST (sin depender del SDK, que a veces no termina de escribir
+ * antes de salir hacia WhatsApp). `currentDocument.exists=false` evita pisar uno existente.
+ */
+const createDocumentWithRest = async (collectionPath: string, documentId: string, data: Record<string, unknown>) => {
+  const endpoint = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}/documents/${collectionPath}/${documentId}?currentDocument.exists=false&key=${firebaseConfig.apiKey}`;
   const response = await fetch(endpoint, {
     method: 'PATCH',
     headers: {
@@ -99,7 +101,7 @@ const savePendingAppointmentWithRest = async (appointment: PendingAppointmentPay
     },
     body: JSON.stringify({
       fields: Object.fromEntries(
-        Object.entries(appointment).map(([key, value]) => [key, toFirestoreValue(value)]),
+        Object.entries(data).map(([key, value]) => [key, toFirestoreValue(value)]),
       ),
     }),
     keepalive: true,
@@ -109,24 +111,44 @@ const savePendingAppointmentWithRest = async (appointment: PendingAppointmentPay
     const errorText = await response.text();
     throw new Error(`firestore-rest-error:${response.status}:${errorText}`);
   }
-
-  return {
-    id: documentId,
-    payload: await response.json(),
-  };
 };
 
+const appointmentExists = async (appointmentId: string) => {
+  try {
+    const snapshot = await withTimeout(
+      getDoc(doc(db, APPOINTMENTS_COLLECTION, appointmentId)),
+      5000,
+      'firestore-exists-timeout',
+    );
+    return snapshot.exists();
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Guarda una reserva pública pendiente. Si la respuesta no llega a tiempo, verifica
+ * si el turno quedó guardado igual antes de informar un error (evita reservas duplicadas).
+ */
 export const savePublicPendingAppointment = async (
   appointment: PendingAppointmentPayload,
-  timeoutMs = 8000,
+  { id = createAppointmentId(), timeoutMs = 8000 }: { id?: string; timeoutMs?: number } = {},
 ) => {
-  const result = await withTimeout(
-    savePendingAppointmentWithRest(appointment),
-    timeoutMs,
-    'firestore-rest-timeout',
-  );
+  try {
+    await withTimeout(
+      createDocumentWithRest(APPOINTMENTS_COLLECTION, id, appointment),
+      timeoutMs,
+      'firestore-rest-timeout',
+    );
+  } catch (error) {
+    if (await appointmentExists(id)) {
+      return { id };
+    }
 
-  return { method: 'rest' as const, id: result.id };
+    throw error;
+  }
+
+  return { id };
 };
 
 const buildAdminAccessError = () => {
@@ -163,10 +185,10 @@ const shouldPreferGoogleRedirect = () => {
   return isMobileDevice || isInAppBrowser || isStandaloneApp;
 };
 
-const shouldFallbackGooglePopupToRedirect = (error: any) => (
-  error?.code === 'auth/popup-blocked' ||
-  error?.code === 'auth/operation-not-supported-in-this-environment'
-);
+const shouldFallbackGooglePopupToRedirect = (error: unknown) => {
+  const code = (error as { code?: unknown } | null)?.code;
+  return code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment';
+};
 
 const startGoogleRedirectLogin = async (provider: GoogleAuthProvider) => {
   setGoogleRedirectPending();
@@ -188,10 +210,6 @@ export const loginWithEmail = async (email: string, pass: string) => {
   return await ensureAdminAccess(result);
 };
 
-export const registerWithEmail = async (email: string, pass: string) => {
-  return await createUserWithEmailAndPassword(auth, normalizeEmail(email), pass);
-};
-
 export const loginWithGoogle = async () => {
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
@@ -209,7 +227,7 @@ export const loginWithGoogle = async () => {
       return await startGoogleRedirectLogin(provider);
     }
 
-    console.error("Login err", error);
+    console.error('Login err', error);
     throw error;
   }
 };
@@ -236,7 +254,7 @@ export const logout = async () => {
   try {
     await signOut(auth);
   } catch (error) {
-    console.error("Logout err", error);
+    console.error('Logout err', error);
     throw error;
   }
 };
@@ -250,23 +268,37 @@ export enum OperationType {
   WRITE = 'write',
 }
 
-interface FirestoreErrorInfo {
-  error: string;
-  operationType: OperationType;
-  path: string | null;
-  authInfo: any;
-}
+const getErrorCode = (error: unknown) => {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' ? code : '';
+};
 
-export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
-  const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-    },
-    operationType,
-    path
+/** Mensaje entendible para mostrar en pantalla a partir de un error de Firestore. */
+export const getFirestoreErrorMessage = (error: unknown, fallback = 'Ocurrió un error. Intentá de nuevo.') => {
+  const code = getErrorCode(error);
+
+  if (code === 'permission-denied') {
+    return 'No tenés permisos para hacer esto. Si recién se actualizó la app, revisá que estén publicadas las reglas nuevas de Firestore.';
   }
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
+
+  if (code === 'unavailable' || code === 'deadline-exceeded') {
+    return 'No hay conexión con el servidor. Revisá internet e intentá de nuevo.';
+  }
+
+  if (code === 'failed-precondition') {
+    return 'Falta configurar un índice en Firestore para esta consulta.';
+  }
+
+  return fallback;
+};
+
+/** Registra el error con contexto en la consola, sin cortar la ejecución. */
+export function logFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
+  console.error('Firestore Error:', {
+    error: error instanceof Error ? error.message : String(error),
+    code: getErrorCode(error),
+    operationType,
+    path,
+    userId: auth.currentUser?.uid ?? null,
+  });
 }
