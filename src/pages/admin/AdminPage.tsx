@@ -3,7 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import type { User } from 'firebase/auth';
 import { LoaderCircle, ShieldAlert } from 'lucide-react';
 import { Button, Card, useConfirm, useToast } from '../../components/ui';
-import { auth, completeGoogleRedirectLogin, hasPendingGoogleRedirectLogin, logout } from '../../firebase';
+import { auth, completeGoogleRedirectLogin, hasPendingGoogleRedirectLogin, logout } from '../../firebaseAdmin';
 import { useAdminData } from '../../hooks/useAdminData';
 import { useSettingsAutosave } from '../../hooks/useSettingsAutosave';
 import { isAdminUser } from '../../lib/adminAuth';
@@ -114,7 +114,7 @@ function AdminWorkspace() {
     >
       {tab === 'turnos' && <AppointmentsTab data={data} settings={autosave.draft} />}
       {tab === 'compartir' && <ShareTab data={data} autosave={autosave} onEditHours={() => changeTab('ajustes')} />}
-      {tab === 'servicios' && <ServicesTab data={data} />}
+      {tab === 'servicios' && <ServicesTab data={data} settings={autosave.draft} />}
       {tab === 'empleadas' && <EmployeesTab data={data} />}
       {tab === 'ajustes' && <SettingsTab autosave={autosave} />}
     </AdminLayout>

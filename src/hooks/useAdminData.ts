@@ -1,8 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
-import { collection, doc, getDoc, onSnapshot, setDoc, updateDoc } from 'firebase/firestore';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { collection, doc, getDoc, onSnapshot, query, setDoc, updateDoc, where } from 'firebase/firestore';
 import { db, getFirestoreErrorMessage, logFirestoreError, OperationType } from '../firebase';
 import { DEFAULT_EMPLOYEE_ID, DEFAULT_EMPLOYEE_NAME, type Appointment, type Employee, type Service } from '../types';
+import { getTodayDateKey, isValidDateKey, shiftDateKey } from '../lib/dates';
 import { DEFAULT_EMPLOYEE, withDefaultEmployee } from '../lib/employees';
+
+/** Días hacia atrás que el panel trae de entrada (el resto se pide al navegar a esas fechas). */
+const DEFAULT_HISTORY_DAYS = 30;
 
 /** Se asegura de que exista la empleada principal (el panel funciona igual si falla). */
 const ensureDefaultEmployee = async () => {
@@ -32,6 +36,23 @@ export function useAdminData(enabled: boolean) {
   const [appointmentsLoaded, setAppointmentsLoaded] = useState(false);
   const [employees, setEmployees] = useState<Employee[]>([DEFAULT_EMPLOYEE]);
   const [dataError, setDataError] = useState('');
+  // Fecha desde la que se escuchan los turnos, y desde la que ya llegaron.
+  const [appointmentsSince, setAppointmentsSince] = useState(() => shiftDateKey(getTodayDateKey(), -DEFAULT_HISTORY_DAYS));
+  const [appointmentsLoadedSince, setAppointmentsLoadedSince] = useState<string | null>(null);
+
+  const handleListenerError = useCallback((path: string) => (error: unknown) => {
+    logFirestoreError(error, OperationType.LIST, path);
+    setDataError(getFirestoreErrorMessage(
+      error,
+      'No se pudieron cargar todos los datos del panel. Revisá la conexión y recargá la página.',
+    ));
+  }, []);
+
+  /** Pide traer también los turnos desde esa fecha (nunca achica el rango). */
+  const ensureAppointmentsSince = useCallback((dateKey: string) => {
+    if (!isValidDateKey(dateKey)) return;
+    setAppointmentsSince((current) => (dateKey < current ? dateKey : current));
+  }, []);
 
   useEffect(() => {
     if (!enabled) return undefined;
@@ -39,23 +60,10 @@ export function useAdminData(enabled: boolean) {
     setDataError('');
     void ensureDefaultEmployee();
 
-    const handleListenerError = (path: string) => (error: unknown) => {
-      logFirestoreError(error, OperationType.LIST, path);
-      setDataError(getFirestoreErrorMessage(
-        error,
-        'No se pudieron cargar todos los datos del panel. Revisá la conexión y recargá la página.',
-      ));
-    };
-
     const unsubscribeServices = onSnapshot(collection(db, 'services'), (snapshot) => {
       setServices(snapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() } as Service)));
       setServicesLoaded(true);
     }, handleListenerError('services'));
-
-    const unsubscribeAppointments = onSnapshot(collection(db, 'appointments'), (snapshot) => {
-      setAppointments(snapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() } as Appointment)));
-      setAppointmentsLoaded(true);
-    }, handleListenerError('appointments'));
 
     const unsubscribeEmployees = onSnapshot(collection(db, 'employees'), (snapshot) => {
       setEmployees(withDefaultEmployee(snapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() } as Employee))));
@@ -63,10 +71,25 @@ export function useAdminData(enabled: boolean) {
 
     return () => {
       unsubscribeServices();
-      unsubscribeAppointments();
       unsubscribeEmployees();
     };
-  }, [enabled]);
+  }, [enabled, handleListenerError]);
+
+  // Solo los turnos desde `appointmentsSince`: el historial completo crece sin límite.
+  useEffect(() => {
+    if (!enabled) return undefined;
+
+    const since = appointmentsSince;
+    return onSnapshot(
+      query(collection(db, 'appointments'), where('date', '>=', since)),
+      (snapshot) => {
+        setAppointments(snapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() } as Appointment)));
+        setAppointmentsLoaded(true);
+        setAppointmentsLoadedSince(since);
+      },
+      handleListenerError('appointments'),
+    );
+  }, [enabled, appointmentsSince, handleListenerError]);
 
   const sortedServices = useMemo(
     () => [...services].sort((a, b) => a.name.localeCompare(b.name, 'es')),
@@ -79,6 +102,9 @@ export function useAdminData(enabled: boolean) {
     servicesLoaded,
     appointments,
     appointmentsLoaded,
+    /** Los turnos de esta fecha en adelante ya están cargados (null mientras carga). */
+    appointmentsLoadedSince,
+    ensureAppointmentsSince,
     employees,
     dataError,
   };

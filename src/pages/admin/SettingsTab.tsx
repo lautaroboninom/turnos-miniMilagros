@@ -1,5 +1,4 @@
 import { useMemo, useState, type FormEvent } from 'react';
-import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import { ArrowDown, ArrowUp, ImageIcon, Link2, MessageCircle, Trash2, Upload } from 'lucide-react';
 import {
   Button,
@@ -14,17 +13,16 @@ import {
   Skeleton,
   useToast,
 } from '../../components/ui';
-import { storage } from '../../firebase';
 import type { SettingsAutosave } from '../../hooks/useSettingsAutosave';
+import { uploadImage } from '../../lib/imageUpload';
 import {
   getDefaultImageAlt,
   getFileBaseName,
-  getFileExtension,
   getImageFileError,
   getImageUploadErrorMessage,
   IMAGE_ACCEPT,
+  IMAGE_MAX_DIMENSION,
   isValidHttpUrl,
-  makeSafePathSegment,
 } from '../../lib/images';
 import {
   DEFAULT_WHATSAPP_PHONE,
@@ -157,10 +155,12 @@ export default function SettingsTab({ autosave }: { autosave: SettingsAutosave }
     setGalleryError('');
 
     try {
-      const storagePath = `gallery/${Date.now()}-${makeSafePathSegment(getFileBaseName(file), 'trabajo')}.${getFileExtension(file)}`;
-      const storageRef = ref(storage, storagePath);
-      await uploadBytes(storageRef, file, { contentType: file.type });
-      const downloadUrl = await getDownloadURL(storageRef);
+      const { url: downloadUrl } = await uploadImage(file, {
+        folder: 'gallery',
+        name: getFileBaseName(file),
+        fallbackName: 'trabajo',
+        maxDimension: IMAGE_MAX_DIMENSION.gallery,
+      });
 
       // Solo se agrega al borrador: el autoguardado lo publica junto con el resto.
       updateGallery((gallery) => [...gallery, { src: downloadUrl, alt: getDefaultImageAlt(file) }]);

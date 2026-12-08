@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { Button, Card, Field, Input, Notice } from '../../components/ui';
-import { loginWithEmail, loginWithGoogle } from '../../firebase';
+import { loginWithEmail, loginWithGoogle } from '../../firebaseAdmin';
 import { getAuthErrorMessage } from './authErrors';
 
 function GoogleIcon() {

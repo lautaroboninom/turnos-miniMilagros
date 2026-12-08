@@ -7,12 +7,12 @@ import type { AdminData } from '../../hooks/useAdminData';
 import { resolveEmployeeName } from '../../lib/employees';
 import { formatCurrency, formatDuration } from '../../lib/format';
 import { cn } from '../../lib/utils';
-import { DEFAULT_EMPLOYEE_ID, DEFAULT_EMPLOYEE_NAME, type Service } from '../../types';
+import { DEFAULT_EMPLOYEE_ID, DEFAULT_EMPLOYEE_NAME, type Service, type StudioSettings } from '../../types';
 import { BASE_SERVICES } from './constants';
 import ServiceEditor from './ServiceEditor';
 import { AdminSectionHeader, ListSkeleton, useEditorState } from './shared';
 
-export default function ServicesTab({ data }: { data: AdminData }) {
+export default function ServicesTab({ data, settings }: { data: AdminData; settings: StudioSettings }) {
   const { services, sortedServices, servicesLoaded, employees } = data;
   const toast = useToast();
   const editor = useEditorState<Service | null>();
@@ -169,6 +169,7 @@ export default function ServicesTab({ data }: { data: AdminData }) {
           onClose={editor.close}
           service={editor.state.value}
           data={data}
+          settings={settings}
         />
       )}
     </div>

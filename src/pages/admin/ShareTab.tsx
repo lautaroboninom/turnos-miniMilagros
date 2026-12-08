@@ -1,6 +1,5 @@
-import { useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { addWeeks, isSameDay, startOfWeek, subWeeks } from 'date-fns';
-import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import { ChevronDown, ChevronLeft, ChevronRight, Clock, Maximize2, Pencil, Upload, X } from 'lucide-react';
 import SharePoster, { formatWeekRange, getShareBackgroundImage } from '../../components/SharePoster';
 import SharePosterFullscreen from '../../components/SharePosterFullscreen';
@@ -14,7 +13,6 @@ import {
   Notice,
   Select,
 } from '../../components/ui';
-import { storage } from '../../firebase';
 import type { AdminData } from '../../hooks/useAdminData';
 import type { SettingsAutosave } from '../../hooks/useSettingsAutosave';
 import {
@@ -25,14 +23,15 @@ import {
   SHARE_SLOT_DURATION_MINUTES,
   SHARE_SLOT_TIMES,
 } from '../../lib/availability';
+import { getDateKey } from '../../lib/dates';
 import { getEmployeeIdWithFallback } from '../../lib/employees';
+import { uploadImage } from '../../lib/imageUpload';
 import {
   getFileBaseName,
-  getFileExtension,
   getImageFileError,
   getImageUploadErrorMessage,
   IMAGE_ACCEPT,
-  makeSafePathSegment,
+  IMAGE_MAX_DIMENSION,
 } from '../../lib/images';
 import {
   formatShareTimeLabel,
@@ -89,7 +88,7 @@ type ShareTabProps = {
 };
 
 export default function ShareTab({ data, autosave, onEditHours }: ShareTabProps) {
-  const { services, appointments, employees } = data;
+  const { services, appointments, employees, ensureAppointmentsSince } = data;
   const { draft: settings, updateDraft, loaded } = autosave;
   const [weekStart, setWeekStart] = useState(getCurrentWeekStart);
   const [selectedEmployeeId, setSelectedEmployeeId] = useState(DEFAULT_EMPLOYEE_ID);
@@ -105,6 +104,12 @@ export default function ShareTab({ data, autosave, onEditHours }: ShareTabProps)
     ?? employees[0];
   const activeEmployeeId = selectedEmployee?.id ?? DEFAULT_EMPLOYEE_ID;
   const isCurrentWeek = isSameDay(weekStart, getCurrentWeekStart());
+  const weekStartKey = getDateKey(weekStart);
+
+  // Si se mira una semana vieja, el panel trae también esos turnos.
+  useEffect(() => {
+    ensureAppointmentsSince(weekStartKey);
+  }, [ensureAppointmentsSince, weekStartKey]);
 
   // La placa muestra la agenda de una sola empleada.
   const employeeAppointments = useMemo(
@@ -219,10 +224,13 @@ export default function ShareTab({ data, autosave, onEditHours }: ShareTabProps)
     setBackgroundError('');
 
     try {
-      const storagePath = `gallery/${Date.now()}-${makeSafePathSegment(getFileBaseName(file), 'fondo-compartir')}.${getFileExtension(file)}`;
-      const storageRef = ref(storage, storagePath);
-      await uploadBytes(storageRef, file, { contentType: file.type });
-      setBackground(await getDownloadURL(storageRef), 'upload', storagePath);
+      const { url, storagePath } = await uploadImage(file, {
+        folder: 'share-background',
+        name: getFileBaseName(file),
+        fallbackName: 'fondo-compartir',
+        maxDimension: IMAGE_MAX_DIMENSION.background,
+      });
+      setBackground(url, 'upload', storagePath);
     } catch (error) {
       console.error('Share background upload error', error);
       setBackgroundError(getImageUploadErrorMessage(error));

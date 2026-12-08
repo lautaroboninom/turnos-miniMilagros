@@ -1,6 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { collection, deleteDoc, deleteField, doc, setDoc, updateDoc } from 'firebase/firestore';
-import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import { ImageIcon, Link2, Trash2, Upload } from 'lucide-react';
 import {
   Button,
@@ -14,19 +13,19 @@ import {
   useConfirm,
   useToast,
 } from '../../components/ui';
-import { db, getFirestoreErrorMessage, logFirestoreError, OperationType, storage } from '../../firebase';
+import { db, getFirestoreErrorMessage, logFirestoreError, OperationType } from '../../firebase';
 import type { AdminData } from '../../hooks/useAdminData';
 import { DEFAULT_EMPLOYEE, getEmployeeIdWithFallback } from '../../lib/employees';
 import { parseLocalizedNumber, roundCurrency } from '../../lib/format';
+import { deleteStoredImage, uploadImage } from '../../lib/imageUpload';
 import {
-  getFileExtension,
   getImageFileError,
   getImageUploadErrorMessage,
   IMAGE_ACCEPT,
+  IMAGE_MAX_DIMENSION,
   isValidHttpUrl,
-  makeSafePathSegment,
 } from '../../lib/images';
-import type { Service } from '../../types';
+import type { Service, StudioSettings } from '../../types';
 import { MAX_SERVICE_NAME_LENGTH } from './constants';
 
 type ImageDraft =
@@ -41,9 +40,11 @@ type ServiceEditorProps = {
   /** null para crear un servicio nuevo. */
   service: Service | null;
   data: AdminData;
+  /** Para no borrar de Storage una foto que también se usa en Ajustes o Compartir. */
+  settings: StudioSettings;
 };
 
-export default function ServiceEditor({ open, onClose, service, data }: ServiceEditorProps) {
+export default function ServiceEditor({ open, onClose, service, data, settings }: ServiceEditorProps) {
   const formId = useId();
   const confirm = useConfirm();
   const toast = useToast();
@@ -62,6 +63,17 @@ export default function ServiceEditor({ open, onClose, service, data }: ServiceE
   const errorRef = useRef<HTMLDivElement>(null);
 
   const currentImageUrl = service?.imageUrl?.trim() ?? '';
+
+  /** Borra la foto subida del servicio si ya no la usa nada más. */
+  const cleanUpServiceImage = (target: Service) => {
+    const url = target.imageUrl?.trim();
+    if (target.imageSourceType !== 'upload' || !target.imageStoragePath || !url) return;
+
+    const inUse = settings.shareBackgroundImageUrl?.trim() === url
+      || (settings.galleryImages ?? []).some((galleryImage) => galleryImage.src.trim() === url)
+      || data.services.some((entry) => entry.id !== target.id && entry.imageUrl?.trim() === url);
+    if (!inUse) void deleteStoredImage(target.imageStoragePath);
+  };
   const previewUrl = image.kind === 'current'
     ? currentImageUrl
     : image.kind === 'file'
@@ -148,10 +160,13 @@ export default function ServiceEditor({ open, onClose, service, data }: ServiceE
       let uploaded: { imageUrl: string; imageStoragePath: string } | null = null;
       if (image.kind === 'file') {
         stage = 'upload';
-        const storagePath = `service-images/${serviceRef.id}/${Date.now()}-${makeSafePathSegment(trimmedName, 'servicio')}.${getFileExtension(image.file)}`;
-        const imageRef = ref(storage, storagePath);
-        await uploadBytes(imageRef, image.file, { contentType: image.file.type });
-        uploaded = { imageUrl: await getDownloadURL(imageRef), imageStoragePath: storagePath };
+        const { url, storagePath } = await uploadImage(image.file, {
+          folder: `service-images/${serviceRef.id}`,
+          name: trimmedName,
+          fallbackName: 'servicio',
+          maxDimension: IMAGE_MAX_DIMENSION.service,
+        });
+        uploaded = { imageUrl: url, imageStoragePath: storagePath };
         stage = 'save';
       }
 
@@ -170,6 +185,7 @@ export default function ServiceEditor({ open, onClose, service, data }: ServiceE
               : {};
 
         await updateDoc(serviceRef, { ...serviceData, ...imageUpdates });
+        if (Object.keys(imageUpdates).length > 0) cleanUpServiceImage(service);
       } else {
         const imageFields = uploaded
           ? { ...uploaded, imageSourceType: 'upload' as const, imageUpdatedAt: now }
@@ -212,6 +228,7 @@ export default function ServiceEditor({ open, onClose, service, data }: ServiceE
       setDeleting(true);
       setError('');
       await deleteDoc(doc(db, 'services', service.id));
+      cleanUpServiceImage(service);
       toast.success('Servicio eliminado.');
       onClose();
     } catch (deleteError) {

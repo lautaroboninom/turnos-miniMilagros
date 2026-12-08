@@ -228,6 +228,12 @@ export default function AppointmentEditor({
     if (error) errorRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }, [error]);
 
+  // Para controlar superposiciones en fechas viejas, el panel tiene que tener esos turnos.
+  const { ensureAppointmentsSince } = data;
+  useEffect(() => {
+    ensureAppointmentsSince(draft.date);
+  }, [ensureAppointmentsSince, draft.date]);
+
   const updateDraft = (patch: Partial<AppointmentDraft>) => {
     setDraft((current) => ({ ...current, ...patch }));
     setError('');

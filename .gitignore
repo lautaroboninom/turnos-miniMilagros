@@ -5,3 +5,4 @@ dist/
 .env.*
 .vercel/
 .vercel
+.codex-remote-attachments/

@@ -80,7 +80,7 @@ type AppointmentsTabProps = {
 };
 
 export default function AppointmentsTab({ data, settings }: AppointmentsTabProps) {
-  const { appointments, appointmentsLoaded, employees } = data;
+  const { appointments, appointmentsLoadedSince, ensureAppointmentsSince, employees } = data;
   const confirm = useConfirm();
   const toast = useToast();
   const editor = useEditorState<EditorTarget>();
@@ -134,6 +134,13 @@ export default function AppointmentsTab({ data, settings }: AppointmentsTabProps
     const startKey = selectedDate >= todayKey && selectedDate <= lastStripKey ? todayKey : shiftDateKey(selectedDate, -3);
     return Array.from({ length: STRIP_DAYS }, (_, index) => shiftDateKey(startKey, index));
   }, [selectedDate, todayKey]);
+
+  // Si se mira una fecha anterior a lo cargado, el panel trae también esos turnos.
+  const stripStartKey = stripDateKeys[0];
+  useEffect(() => {
+    ensureAppointmentsSince(stripStartKey);
+  }, [ensureAppointmentsSince, stripStartKey]);
+  const appointmentsLoaded = appointmentsLoadedSince !== null && stripStartKey >= appointmentsLoadedSince;
 
   const visiblePending = showAllPending ? upcomingPending : upcomingPending.slice(0, PENDING_PREVIEW_COUNT);
   const contacts = useAppointmentContacts(
