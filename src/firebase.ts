@@ -20,6 +20,7 @@ export const auth = getAuth(app);
 export const storage = getStorage(app);
 
 const APPOINTMENTS_COLLECTION = 'appointments';
+export const APPOINTMENT_PRIVATE_COLLECTION = 'appointmentPrivate';
 const GOOGLE_REDIRECT_PENDING_KEY = 'mini-milagros-admin-google-redirect';
 
 type PendingAppointmentPayload = Omit<Appointment, 'id'> & {
@@ -149,6 +150,31 @@ export const savePublicPendingAppointment = async (
   }
 
   return { id };
+};
+
+/**
+ * Guarda el teléfono de la clienta en `appointmentPrivate` (sin lectura pública).
+ * Nunca lanza: si falla, la reserva sigue siendo válida y el estudio la contacta por WhatsApp.
+ */
+export const savePublicAppointmentContact = async (
+  appointmentId: string,
+  clientPhone: string,
+  { timeoutMs = 4000 }: { timeoutMs?: number } = {},
+) => {
+  try {
+    await withTimeout(
+      createDocumentWithRest(APPOINTMENT_PRIVATE_COLLECTION, appointmentId, {
+        clientPhone,
+        createdAt: new Date().toISOString(),
+      }),
+      timeoutMs,
+      'firestore-rest-timeout',
+    );
+    return true;
+  } catch (error) {
+    console.warn('No se pudo guardar el teléfono de la reserva', error);
+    return false;
+  }
 };
 
 const buildAdminAccessError = () => {

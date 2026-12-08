@@ -74,3 +74,72 @@ export const buildReservationMessage = ({
 
   return lines.join('\n');
 };
+
+/** Teléfono de la clienta: entre 10 y 15 números (con código de área). */
+export const isValidClientPhone = (value: unknown) => /^[0-9]{10,15}$/.test(normalizeWhatsAppPhone(value));
+
+/**
+ * Convierte un teléfono argentino como lo escribe la gente (011 15 2345-6789, 11 2345 6789,
+ * +54 11 ...) al formato que usa wa.me (549 + código de área + número). Si no lo reconoce,
+ * lo devuelve solo con números.
+ */
+export const toWhatsAppNumber = (value: unknown) => {
+  let digits = normalizeWhatsAppPhone(value);
+  if (digits.startsWith('00')) digits = digits.slice(2);
+
+  if (digits.startsWith('54')) {
+    const rest = digits.slice(2).replace(/^0/, '');
+    if (rest.startsWith('9')) return `54${rest}`;
+    digits = rest;
+  }
+
+  digits = digits.replace(/^0/, '');
+
+  // Código de área (2 a 4 números) + 15 + número local: se quita el 15.
+  if (digits.length === 12) {
+    const areaLength = digits.startsWith('11') ? 2 : [3, 4, 2].find((length) => digits.slice(length, length + 2) === '15');
+    if (areaLength && digits.slice(areaLength, areaLength + 2) === '15') {
+      digits = digits.slice(0, areaLength) + digits.slice(areaLength + 2);
+    }
+  }
+
+  return digits.length === 10 ? `549${digits}` : digits;
+};
+
+export type ClientMessageInput = {
+  clientFirstName: string;
+  serviceName: string;
+  dateLabel: string;
+  startTime: string;
+  status: 'pending' | 'confirmed' | 'cancelled';
+  depositAmount?: number;
+  depositAlias?: string;
+};
+
+/** Mensaje prearmado para escribirle a la clienta desde el panel. */
+export const buildClientMessage = ({
+  clientFirstName,
+  serviceName,
+  dateLabel,
+  startTime,
+  status,
+  depositAmount = 0,
+  depositAlias = '',
+}: ClientMessageInput) => {
+  const greeting = `¡Hola ${clientFirstName.trim()}! Te escribimos de MiniMilagros`;
+  const turn = `tu turno de ${serviceName} el ${dateLabel} a las ${startTime} hs`;
+
+  if (status === 'pending') {
+    const lines = [`${greeting} por ${turn}.`];
+    if (depositAmount > 0) {
+      lines.push(`Para confirmarlo te pedimos una seña de ${formatCurrency(depositAmount)}${depositAlias.trim() ? ` al alias ${depositAlias.trim()}` : ''}.`);
+    } else {
+      lines.push('¿Nos confirmás que venís?');
+    }
+    return lines.join('\n');
+  }
+
+  if (status === 'confirmed') return `${greeting} para recordarte ${turn}. ¡Te esperamos!`;
+
+  return `${greeting} por ${turn}.`;
+};

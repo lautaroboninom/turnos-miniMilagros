@@ -1,8 +1,9 @@
 import { useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { addWeeks, isSameDay, startOfWeek, subWeeks } from 'date-fns';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
-import { Camera, ChevronDown, ChevronLeft, ChevronRight, Clock, Pencil, Upload, X } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight, Clock, Maximize2, Pencil, Upload, X } from 'lucide-react';
 import SharePoster, { formatWeekRange, getShareBackgroundImage } from '../../components/SharePoster';
+import SharePosterFullscreen from '../../components/SharePosterFullscreen';
 import {
   Button,
   Card,
@@ -96,6 +97,7 @@ export default function ShareTab({ data, autosave, onEditHours }: ShareTabProps)
   const [slotError, setSlotError] = useState('');
   const [uploadingBackground, setUploadingBackground] = useState(false);
   const [backgroundError, setBackgroundError] = useState('');
+  const [fullscreen, setFullscreen] = useState(false);
 
   const hasManyEmployees = employees.length > 1;
   const selectedEmployee = employees.find((employee) => employee.id === selectedEmployeeId)
@@ -131,6 +133,13 @@ export default function ShareTab({ data, autosave, onEditHours }: ShareTabProps)
   const overlayOpacity = normalizeShareBackgroundOverlayOpacity(settings.shareBackgroundOverlayOpacity);
   const explicitBackground = settings.shareBackgroundImageUrl?.trim() ?? '';
   const backgroundImage = getShareBackgroundImage(explicitBackground, services, settings.galleryImages);
+  const posterProps = {
+    weekStart,
+    days: weekAvailability,
+    backgroundImage,
+    overlayOpacity,
+    employeeName: hasManyEmployees ? selectedEmployee?.name : undefined,
+  };
   const backgroundSourceLabel = explicitBackground && settings.shareBackgroundImageSourceType
     ? BACKGROUND_SOURCE_LABELS[settings.shareBackgroundImageSourceType]
     : 'Automático';
@@ -274,18 +283,15 @@ export default function ShareTab({ data, autosave, onEditHours }: ShareTabProps)
               </div>
             )}
 
-            <SharePoster
-              weekStart={weekStart}
-              days={weekAvailability}
-              backgroundImage={backgroundImage}
-              overlayOpacity={overlayOpacity}
-              employeeName={hasManyEmployees ? selectedEmployee?.name : undefined}
-            />
+            <SharePoster {...posterProps} />
 
-            <p className="flex items-start justify-center gap-2 text-center text-sm text-on-surface-variant">
-              <Camera aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-              Sacale una captura de pantalla para compartirla.
+            <Button block icon={<Maximize2 />} onClick={() => setFullscreen(true)}>
+              Pantalla completa
+            </Button>
+            <p className="text-center text-sm text-on-surface-variant">
+              Abrila en pantalla completa y sacale una captura para tus historias.
             </p>
+            {fullscreen && <SharePosterFullscreen {...posterProps} onClose={() => setFullscreen(false)} />}
           </div>
 
           <div className="space-y-4">

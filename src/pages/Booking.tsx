@@ -7,7 +7,13 @@ import { ArrowLeft, CalendarDays, Clock, RotateCcw, Send, Sparkles, UserRound, W
 import { BookingSteps } from '../components/BookingSteps';
 import { Button, buttonClasses, Card, EmptyState, Field, Input, Notice, Skeleton } from '../components/ui';
 import { useStudioSettings } from '../context/StudioSettingsContext';
-import { db, logFirestoreError, OperationType, savePublicPendingAppointment } from '../firebase';
+import {
+  db,
+  logFirestoreError,
+  OperationType,
+  savePublicAppointmentContact,
+  savePublicPendingAppointment,
+} from '../firebase';
 import {
   addMinutesToTime,
   BLOCKING_STATUSES,
@@ -23,12 +29,20 @@ import { getEmployeeIdWithFallback, getEmployeeNameWithFallback } from '../lib/e
 import { capitalize, formatCurrency, formatDuration } from '../lib/format';
 import { getAvailabilityWindow, getContactWhatsAppPhone } from '../lib/studioSettings';
 import { cn } from '../lib/utils';
-import { buildReservationMessage, buildWhatsAppRedirectPath } from '../lib/whatsapp';
+import {
+  buildReservationMessage,
+  buildWhatsAppRedirectPath,
+  isValidClientPhone,
+  isValidWhatsAppPhone,
+  toWhatsAppNumber,
+} from '../lib/whatsapp';
 import type { Appointment, ReservationSummary, Service } from '../types';
 
 const BOOKING_DAYS_AHEAD = 14;
 const RESERVATION_SAVE_TIMEOUT_MS = 8000;
 const MAX_CLIENT_NAME_LENGTH = 50;
+const MAX_CLIENT_PHONE_LENGTH = 25;
+const PHONE_ERROR_MESSAGE = 'Revisá el número: tiene que incluir el código de área.';
 const SLOT_TAKEN_MESSAGE = 'Ese horario se acaba de ocupar. Elegí otro, por favor.';
 
 type LoadState = 'loading' | 'ready' | 'error';
@@ -88,6 +102,8 @@ export default function Booking() {
   const [slotsAttempt, setSlotsAttempt] = useState(0);
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [phoneTouched, setPhoneTouched] = useState(false);
   const [booking, setBooking] = useState(false);
   const [notice, setNotice] = useState('');
   const [bookingError, setBookingError] = useState('');
@@ -234,7 +250,12 @@ export default function Booking() {
 
     const clientFirstName = firstName.trim();
     const clientLastName = lastName.trim();
+    const clientPhone = phone.trim();
     if (!clientFirstName || !clientLastName) return;
+    if (!isValidClientPhone(clientPhone)) {
+      setPhoneTouched(true);
+      return;
+    }
 
     setBooking(true);
     setBookingError('');
@@ -279,10 +300,20 @@ export default function Booking() {
         createdAt: new Date().toISOString(),
       };
 
-      await savePublicPendingAppointment(appointment, { timeoutMs: RESERVATION_SAVE_TIMEOUT_MS });
+      const { id: appointmentId } = await savePublicPendingAppointment(appointment, {
+        timeoutMs: RESERVATION_SAVE_TIMEOUT_MS,
+      });
+
+      // El teléfono va aparte (sin lectura pública). Si no se guarda, igual llega en el mensaje.
+      const whatsappNumber = toWhatsAppNumber(clientPhone);
+      await savePublicAppointmentContact(
+        appointmentId,
+        isValidWhatsAppPhone(whatsappNumber) ? whatsappNumber : clientPhone.replace(/\D/g, ''),
+      );
 
       const message = buildReservationMessage({
         clientName: `${clientFirstName} ${clientLastName}`,
+        clientPhone,
         serviceName: bookableService.name,
         employeeName,
         dateLabel: formatDateLong(date),
@@ -344,7 +375,9 @@ export default function Booking() {
   const selectedDateLabel = capitalize(formatDateLong(selectedDate));
   const selectedMonthLabel = capitalize(format(selectedDate, 'MMMM yyyy', { locale: es }));
   const employeeName = getEmployeeNameWithFallback(bookableService);
-  const canSubmit = Boolean(firstName.trim() && lastName.trim() && selectedTime && !booking);
+  const phoneValid = isValidClientPhone(phone);
+  const phoneError = phoneTouched && !phoneValid ? PHONE_ERROR_MESSAGE : undefined;
+  const canSubmit = Boolean(firstName.trim() && lastName.trim() && phone.trim() && selectedTime && !booking);
 
   return (
     <>
@@ -472,7 +505,7 @@ export default function Booking() {
       {step === 2 && selectedTime && (
         <form onSubmit={(event) => void handleConfirm(event)} noValidate>
           <h1 className="font-serif text-3xl leading-tight text-primary">Tus datos</h1>
-          <p className="mb-6 mt-2 text-on-surface-variant">Revisá el turno y completá tu nombre.</p>
+          <p className="mb-6 mt-2 text-on-surface-variant">Revisá el turno y completá tus datos.</p>
 
           <Card className="mb-6">
             <dl className="space-y-4 text-sm">
@@ -538,6 +571,25 @@ export default function Booking() {
                 value={lastName}
                 onChange={(event) => setLastName(event.target.value)}
                 placeholder="Tu apellido"
+                required
+              />
+            </Field>
+            <Field
+              label="Teléfono (WhatsApp)"
+              hint={phoneError ? undefined : 'Con código de área. Ej: 11 2345 6789'}
+              error={phoneError}
+              className="sm:col-span-2"
+            >
+              <Input
+                type="tel"
+                name="tel"
+                autoComplete="tel"
+                inputMode="tel"
+                maxLength={MAX_CLIENT_PHONE_LENGTH}
+                value={phone}
+                onChange={(event) => setPhone(event.target.value)}
+                onBlur={() => setPhoneTouched(Boolean(phone.trim()))}
+                placeholder="11 2345 6789"
                 required
               />
             </Field>

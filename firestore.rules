@@ -223,11 +223,11 @@ service cloud.firestore {
     match /appointmentPrivate/{appointmentId} {
       // Datos de contacto de la clienta: no tienen lectura pública.
       allow read: if isAdmin();
-      // Desde la reserva pública solo se puede agregar el teléfono de un turno existente.
+      // Desde la reserva pública solo se puede agregar el teléfono de un turno pendiente que ya existe.
       allow create: if (isAdmin() && isValidAppointmentPrivate(request.resource.data))
         || (
           isValidPublicAppointmentPrivate(request.resource.data)
-          && exists(/databases/$(database)/documents/appointments/$(appointmentId))
+          && get(/databases/$(database)/documents/appointments/$(appointmentId)).data.status == 'pending'
         );
       allow update: if isAdmin() && isValidAppointmentPrivate(request.resource.data);
       allow delete: if isAdmin();

@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildClientMessage,
   buildReservationMessage,
   buildWhatsAppRedirectPath,
   buildWhatsAppWebUrl,
+  isValidClientPhone,
   isValidWhatsAppPhone,
   normalizeWhatsAppPhone,
+  toWhatsAppNumber,
 } from './whatsapp';
 
 const reservation = {
@@ -59,5 +62,41 @@ describe('links', () => {
     expect(path.startsWith('/redirigir-whatsapp?')).toBe(true);
     expect(params.get('phone')).toBe('5491112345678');
     expect(params.get('text')).toBe('Hola\nchau');
+  });
+});
+
+describe('teléfono de la clienta', () => {
+  it('pide al menos 10 números', () => {
+    expect(isValidClientPhone('11 2345-6789')).toBe(true);
+    expect(isValidClientPhone('2345-6789')).toBe(false);
+  });
+
+  it('convierte números argentinos al formato de wa.me', () => {
+    expect(toWhatsAppNumber('11 2345-6789')).toBe('5491123456789');
+    expect(toWhatsAppNumber('011 15 2345-6789')).toBe('5491123456789');
+    expect(toWhatsAppNumber('0351 15 234-5678')).toBe('5493512345678');
+    expect(toWhatsAppNumber('+54 9 11 2345 6789')).toBe('5491123456789');
+    expect(toWhatsAppNumber('+54 11 2345 6789')).toBe('5491123456789');
+    expect(toWhatsAppNumber('2966 15 12-3456')).toBe('5492966123456');
+    expect(toWhatsAppNumber('+34 612 345 678')).toBe('34612345678');
+  });
+});
+
+describe('buildClientMessage', () => {
+  const base = {
+    clientFirstName: 'Ana',
+    serviceName: 'Kapping',
+    dateLabel: 'martes 8 de diciembre',
+    startTime: '10:00',
+  };
+
+  it('pide la seña si el turno está pendiente', () => {
+    const message = buildClientMessage({ ...base, status: 'pending', depositAmount: 2000, depositAlias: 'mini.milagros' }).replace(/\s/g, ' ');
+    expect(message).toContain('¡Hola Ana!');
+    expect(message).toContain('seña de $ 2.000 al alias mini.milagros');
+  });
+
+  it('recuerda el turno si está confirmado', () => {
+    expect(buildClientMessage({ ...base, status: 'confirmed' })).toContain('para recordarte tu turno de Kapping el martes 8 de diciembre a las 10:00 hs');
   });
 });
