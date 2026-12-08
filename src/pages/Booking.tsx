@@ -1,9 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { addDays, format, startOfToday } from 'date-fns';
 import { es } from 'date-fns/locale';
 import { collection, doc, getDoc, getDocs, onSnapshot, query, where } from 'firebase/firestore';
-import Layout from '../components/Layout';
+import { ArrowLeft, CalendarDays, Clock, RotateCcw, Send, Sparkles, UserRound, Wallet } from 'lucide-react';
+import { BookingSteps } from '../components/BookingSteps';
+import { Button, buttonClasses, Card, EmptyState, Field, Input, Notice, Skeleton } from '../components/ui';
+import { useStudioSettings } from '../context/StudioSettingsContext';
 import { db, logFirestoreError, OperationType, savePublicPendingAppointment } from '../firebase';
 import {
   addMinutesToTime,
@@ -12,27 +15,27 @@ import {
   getAvailableSlotsForDate,
   getSlotStatus,
   isBusinessDay,
+  type AvailabilityWindow,
   type OverlapAppointment,
 } from '../lib/availability';
-import { formatDateLong, getDateKey, parseDateKey } from '../lib/dates';
+import { formatDateLong, getDateKey, getTodayDateKey, parseDateKey } from '../lib/dates';
 import { getEmployeeIdWithFallback, getEmployeeNameWithFallback } from '../lib/employees';
 import { capitalize, formatCurrency, formatDuration } from '../lib/format';
-import {
-  DEFAULT_STUDIO_SETTINGS,
-  getAvailabilityWindow,
-  getContactWhatsAppPhone,
-  normalizeStudioSettings,
-} from '../lib/studioSettings';
+import { getAvailabilityWindow, getContactWhatsAppPhone } from '../lib/studioSettings';
+import { cn } from '../lib/utils';
 import { buildReservationMessage, buildWhatsAppRedirectPath } from '../lib/whatsapp';
-import type { Appointment, Service, StudioSettings } from '../types';
+import type { Appointment, ReservationSummary, Service } from '../types';
 
 const BOOKING_DAYS_AHEAD = 14;
 const RESERVATION_SAVE_TIMEOUT_MS = 8000;
+const MAX_CLIENT_NAME_LENGTH = 50;
 const SLOT_TAKEN_MESSAGE = 'Ese horario se acaba de ocupar. Elegí otro, por favor.';
+
+type LoadState = 'loading' | 'ready' | 'error';
 
 type SlotsState = {
   dateKey: string;
-  status: 'loading' | 'ready' | 'error';
+  status: LoadState;
   slots: string[];
 };
 
@@ -46,9 +49,22 @@ const appointmentsForDateQuery = (dateKey: string) => query(
   where('status', 'in', BLOCKING_STATUSES),
 );
 
+function BookingSkeleton() {
+  return (
+    <div aria-hidden="true">
+      <Skeleton className="mb-6 h-8 w-full" />
+      <Skeleton className="mb-3 h-9 w-2/3" />
+      <Skeleton className="mb-8 h-4 w-1/2" />
+      <Skeleton className="h-72 w-full rounded-card" />
+    </div>
+  );
+}
+
 export default function Booking() {
   const { serviceId } = useParams();
   const navigate = useNavigate();
+  const { settings, status: settingsStatus, retry: retrySettings } = useStudioSettings();
+  const stripRef = useRef<HTMLDivElement>(null);
 
   const stripDates = useMemo(
     () => Array.from({ length: BOOKING_DAYS_AHEAD }, (_, index) => addDays(startOfToday(), index)),
@@ -58,11 +74,11 @@ export default function Booking() {
     () => getDateKey(stripDates.find(isBusinessDay) ?? stripDates[0]),
     [stripDates],
   );
+  const todayKey = getTodayDateKey();
 
   const [service, setService] = useState<Service | null>(null);
-  const [settings, setSettings] = useState<StudioSettings>(DEFAULT_STUDIO_SETTINGS);
-  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading');
-  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [serviceState, setServiceState] = useState<LoadState>('loading');
+  const [serviceAttempt, setServiceAttempt] = useState(0);
   const [step, setStep] = useState<1 | 2>(1);
   const [selectedDateKey, setSelectedDateKey] = useState(firstBusinessDateKey);
   const [autoSelectingDate, setAutoSelectingDate] = useState(true);
@@ -79,44 +95,42 @@ export default function Booking() {
   useEffect(() => {
     let cancelled = false;
 
-    const load = async () => {
-      if (!serviceId) {
-        setLoadState('ready');
-        return;
-      }
+    if (!serviceId) {
+      setService(null);
+      setServiceState('ready');
+      return undefined;
+    }
 
-      setLoadState('loading');
+    setServiceState('loading');
 
-      try {
-        const [serviceSnap, settingsSnap] = await Promise.all([
-          getDoc(doc(db, 'services', serviceId)),
-          getDoc(doc(db, 'settings', 'global')),
-        ]);
-
+    getDoc(doc(db, 'services', serviceId))
+      .then((snapshot) => {
         if (cancelled) return;
-
-        setService(serviceSnap.exists() ? ({ id: serviceSnap.id, ...serviceSnap.data() } as Service) : null);
-        setSettings(normalizeStudioSettings(settingsSnap.exists() ? (settingsSnap.data() as StudioSettings) : null));
-        setLoadState('ready');
-      } catch (error) {
+        setService(snapshot.exists() ? ({ id: snapshot.id, ...snapshot.data() } as Service) : null);
+        setServiceState('ready');
+      })
+      .catch((error) => {
         logFirestoreError(error, OperationType.GET, `services/${serviceId}`);
-        if (!cancelled) setLoadState('error');
-      }
-    };
-
-    void load();
+        if (!cancelled) setServiceState('error');
+      });
 
     return () => {
       cancelled = true;
     };
-  }, [serviceId, loadAttempt]);
+  }, [serviceId, serviceAttempt]);
 
   const bookableService = isBookableService(service) ? service : null;
-  const availabilityWindow = useMemo(() => getAvailabilityWindow(settings), [settings]);
+  const settingsReady = settingsStatus === 'ready';
+  const { startTime: windowStart, endTime: windowEnd } = getAvailabilityWindow(settings);
+  // Depende de los valores (no del objeto) para no re-suscribirse con cada snapshot.
+  const availabilityWindow = useMemo<AvailabilityWindow>(
+    () => ({ startTime: windowStart, endTime: windowEnd }),
+    [windowStart, windowEnd],
+  );
 
   // Disponibilidad en vivo del día elegido: si alguien reserva, el horario desaparece.
   useEffect(() => {
-    if (!bookableService) return undefined;
+    if (!bookableService || !settingsReady) return undefined;
 
     const date = parseDateKey(selectedDateKey);
     if (!isBusinessDay(date)) {
@@ -135,12 +149,7 @@ export default function Booking() {
       setSlotsState({
         dateKey: selectedDateKey,
         status: 'ready',
-        slots: getAvailableSlotsForDate(
-          date,
-          bookableService.durationMinutes,
-          employeeAppointments,
-          availabilityWindow,
-        ),
+        slots: getAvailableSlotsForDate(date, bookableService.durationMinutes, employeeAppointments, availabilityWindow),
       });
     }, (error) => {
       logFirestoreError(error, OperationType.LIST, 'appointments');
@@ -148,10 +157,10 @@ export default function Booking() {
     });
 
     return () => unsubscribe();
-  }, [bookableService, selectedDateKey, availabilityWindow, slotsAttempt]);
+  }, [bookableService, settingsReady, selectedDateKey, availabilityWindow, slotsAttempt]);
 
   const slotsReady = slotsState.status === 'ready' && slotsState.dateKey === selectedDateKey;
-  const slotsLoading = !slotsReady && slotsState.status !== 'error';
+  const slotsFailed = slotsState.status === 'error' && slotsState.dateKey === selectedDateKey;
   const visibleSlots = slotsReady ? slotsState.slots : [];
 
   // Si el horario elegido deja de estar libre (otro día u ocupado recién), se deselecciona.
@@ -188,6 +197,24 @@ export default function Booking() {
     setSelectedDateKey(firstBusinessDateKey);
   }, [autoSelectingDate, slotsReady, slotsState.slots, selectedDateKey, stripDates, firstBusinessDateKey]);
 
+  const loadState: LoadState = serviceState === 'error' || settingsStatus === 'error'
+    ? 'error'
+    : serviceState === 'loading' || settingsStatus === 'loading'
+      ? 'loading'
+      : 'ready';
+
+  // Mantener visible el día elegido dentro de la tira (sin mover la página).
+  useEffect(() => {
+    const strip = stripRef.current;
+    const selectedButton = strip?.querySelector<HTMLElement>('[aria-pressed="true"]');
+    if (!strip || !selectedButton) return;
+
+    strip.scrollTo({
+      left: selectedButton.offsetLeft - strip.clientWidth / 2 + selectedButton.clientWidth / 2,
+      behavior: 'smooth',
+    });
+  }, [selectedDateKey, step, loadState]);
+
   const selectDate = (dateKey: string) => {
     setAutoSelectingDate(false);
     setNoAvailabilityInRange(false);
@@ -196,7 +223,13 @@ export default function Booking() {
     setNotice('');
   };
 
-  const handleConfirm = async () => {
+  const retryLoad = () => {
+    if (serviceState === 'error') setServiceAttempt((attempt) => attempt + 1);
+    if (settingsStatus === 'error') retrySettings();
+  };
+
+  const handleConfirm = async (event?: FormEvent) => {
+    event?.preventDefault();
     if (!bookableService || !selectedTime || booking) return;
 
     const clientFirstName = firstName.trim();
@@ -258,9 +291,23 @@ export default function Booking() {
         price: bookableService.price,
         depositAmount: settings.depositAmount,
       });
+      const reservation: ReservationSummary = {
+        clientFirstName,
+        serviceName: bookableService.name,
+        employeeName,
+        dateLabel: capitalize(formatDateLong(date)),
+        startTime: selectedTime,
+        durationMinutes: bookableService.durationMinutes,
+        price: bookableService.price,
+        depositAmount: settings.depositAmount,
+        depositAlias: settings.depositAlias ?? '',
+      };
 
-      // `booking` queda en true: la pantalla se reemplaza por la de WhatsApp.
-      navigate(buildWhatsAppRedirectPath(getContactWhatsAppPhone(settings), message), { replace: true });
+      // `booking` queda en true: la pantalla se reemplaza por la confirmación.
+      navigate(buildWhatsAppRedirectPath(getContactWhatsAppPhone(settings), message), {
+        replace: true,
+        state: { reservation },
+      });
     } catch (error) {
       logFirestoreError(error, OperationType.CREATE, 'appointments');
       setBookingError('No pudimos guardar tu turno. Revisá tu conexión e intentá de nuevo.');
@@ -268,126 +315,122 @@ export default function Booking() {
     }
   };
 
-  if (loadState === 'loading') {
-    return <Layout><p className="text-on-surface-variant">Cargando detalles...</p></Layout>;
-  }
+  if (loadState === 'loading') return <BookingSkeleton />;
 
   if (loadState === 'error') {
     return (
-      <Layout>
-        <div className="space-y-4 rounded-[16px] border border-error-container bg-background p-6 text-center">
-          <p className="text-sm text-on-surface-variant">No pudimos cargar el servicio. Revisá tu conexión.</p>
-          <button
-            type="button"
-            onClick={() => setLoadAttempt((attempt) => attempt + 1)}
-            className="rounded-xl bg-primary-dim px-6 py-3 text-sm font-medium text-white"
-          >
-            Reintentar
-          </button>
-        </div>
-      </Layout>
+      <Notice
+        tone="error"
+        title="No pudimos cargar el servicio"
+        action={<Button size="sm" variant="secondary" icon={<RotateCcw />} onClick={retryLoad}>Reintentar</Button>}
+      >
+        Revisá tu conexión e intentá de nuevo.
+      </Notice>
     );
   }
 
   if (!bookableService) {
     return (
-      <Layout>
-        <div className="space-y-4 rounded-[16px] border border-primary-container bg-background p-6 text-center">
-          <h1 className="font-serif text-2xl text-primary">Este servicio no está disponible</h1>
-          <p className="text-sm text-on-surface-variant">Puede que ya no se ofrezca o que el link esté incompleto.</p>
-          <Link to="/#servicios" className="inline-block rounded-xl bg-primary-dim px-6 py-3 text-sm font-medium text-white no-underline">
-            Ver servicios
-          </Link>
-        </div>
-      </Layout>
+      <EmptyState
+        icon={<Sparkles />}
+        title="Este servicio no está disponible"
+        description="Puede que ya no se ofrezca o que el link esté incompleto."
+        action={<Link to="/#servicios" className={buttonClasses()}>Ver servicios</Link>}
+      />
     );
   }
 
   const selectedDate = parseDateKey(selectedDateKey);
   const selectedDateLabel = capitalize(formatDateLong(selectedDate));
   const selectedMonthLabel = capitalize(format(selectedDate, 'MMMM yyyy', { locale: es }));
+  const employeeName = getEmployeeNameWithFallback(bookableService);
   const canSubmit = Boolean(firstName.trim() && lastName.trim() && selectedTime && !booking);
 
   return (
-    <Layout>
-      <div className="mb-6">
-        <div className="relative flex h-[2px] justify-between bg-outline-variant">
-          <div className={`absolute left-0 h-[2px] bg-primary-dim transition-all ${step === 1 ? 'w-1/3' : 'w-2/3'}`} />
-        </div>
-        <div className="mt-2 flex justify-between px-1">
-          <span className="text-[10px] font-bold uppercase text-primary-dim">Fecha y hora</span>
-          <span className={`text-[10px] font-bold uppercase ${step === 2 ? 'text-primary-dim' : 'text-on-surface-variant'}`}>Tus datos</span>
-          <span className="text-[10px] font-bold uppercase text-on-surface-variant">Listo</span>
-        </div>
-      </div>
+    <>
+      <BookingSteps current={step} />
 
-      <button
-        type="button"
-        onClick={() => (step > 1 ? setStep(1) : navigate('/'))}
-        className="mb-6 flex items-center text-[11px] font-bold uppercase tracking-widest text-on-surface-variant"
-      >
-        <span className="material-symbols-outlined mr-1 text-sm">arrow_back</span>
-        Volver
-      </button>
+      {step === 1 ? (
+        <Link to="/#servicios" className={buttonClasses({ variant: 'ghost', size: 'sm', className: '-ml-3 mb-3' })}>
+          <ArrowLeft aria-hidden="true" />
+          Servicios
+        </Link>
+      ) : (
+        <Button variant="ghost" size="sm" icon={<ArrowLeft />} className="-ml-3 mb-3" onClick={() => setStep(1)} disabled={booking}>
+          Cambiar fecha u hora
+        </Button>
+      )}
 
       {step === 1 && (
         <div>
-          <h1 className="mb-2 font-serif text-3xl text-primary">Elegí fecha y hora</h1>
-          <p className="mb-8 font-light text-on-surface-variant">
-            Estás reservando <strong className="font-serif">"{bookableService.name}"</strong> ({formatDuration(bookableService.durationMinutes)})
+          <h1 className="font-serif text-3xl leading-tight text-primary">Elegí fecha y hora</h1>
+          <p className="mb-6 mt-2 text-on-surface-variant">
+            <span className="font-medium text-on-surface">{bookableService.name}</span>
+            {' · '}
+            {formatDuration(bookableService.durationMinutes)}
+            {' · '}
+            {formatCurrency(bookableService.price)}
           </p>
 
-          {notice && (
-            <div role="status" className="mb-4 rounded-xl border border-primary-container bg-primary-container px-4 py-3 text-sm text-primary">
-              {notice}
-            </div>
-          )}
+          {notice && <Notice tone="warning" className="mb-4">{notice}</Notice>}
 
-          <div className="mb-8 rounded-2xl bg-surface-container-lowest p-6 shadow-[0_20px_40px_rgba(136,79,80,0.05)]">
-            <p className="mb-3 text-sm font-medium text-primary">{selectedMonthLabel}</p>
-            <div className="no-scrollbar flex gap-3 overflow-x-auto pb-4">
+          <Card padding="none" className="mb-6 overflow-hidden">
+            <p className="px-4 pt-4 text-sm font-medium text-primary sm:px-5">{selectedMonthLabel}</p>
+            <div ref={stripRef} className="no-scrollbar mt-3 flex gap-2 overflow-x-auto px-4 pb-4 sm:px-5">
               {stripDates.map((date) => {
                 const dateKey = getDateKey(date);
                 const isSelected = dateKey === selectedDateKey;
                 const isClosed = !isBusinessDay(date);
+                const isToday = dateKey === todayKey;
 
                 return (
                   <button
                     key={dateKey}
                     type="button"
-                    onClick={() => !isClosed && selectDate(dateKey)}
+                    onClick={() => selectDate(dateKey)}
                     disabled={isClosed}
                     aria-pressed={isSelected}
-                    aria-label={isClosed ? `${formatDateLong(date)}: cerrado` : formatDateLong(date)}
-                    className={`flex min-w-[4rem] flex-col items-center rounded-xl p-3 transition-all ${isSelected ? 'bg-primary-container text-on-primary-container shadow-inner' : isClosed ? 'cursor-not-allowed opacity-30' : 'bg-surface-container-low hover:bg-surface-container'}`}
+                    aria-label={`${capitalize(formatDateLong(date))}${isToday ? ' (hoy)' : ''}${isClosed ? ': cerrado' : ''}`}
+                    className={cn(
+                      'flex min-h-[4.5rem] min-w-[3.75rem] shrink-0 flex-col items-center justify-center rounded-control border px-2 transition-colors',
+                      isSelected
+                        ? 'border-primary bg-primary text-on-primary shadow-sm'
+                        : isClosed
+                          ? 'cursor-not-allowed border-transparent text-on-surface-variant/45'
+                          : 'border-outline-variant bg-white text-on-surface hover:border-primary-dim',
+                    )}
                   >
-                    <span className="text-xs uppercase tracking-widest">{format(date, 'eee', { locale: es })}</span>
-                    <span className="mt-1 font-serif text-xl">{format(date, 'd')}</span>
+                    <span className="text-[11px] font-semibold uppercase tracking-wide">
+                      {format(date, 'EEE', { locale: es }).replace('.', '')}
+                    </span>
+                    <span className="mt-0.5 font-serif text-xl leading-none">{format(date, 'd')}</span>
+                    <span className="mt-1 h-3 text-[10px] leading-3">{isToday ? 'Hoy' : isClosed ? 'Cerrado' : ''}</span>
                   </button>
                 );
               })}
             </div>
 
-            <div className="mt-6 border-t border-primary-container pt-6">
-              <h2 className="mb-1 text-[18px] font-serif text-primary">Horarios disponibles</h2>
+            <div className="border-t border-outline-variant px-4 py-5 sm:px-5">
+              <h2 className="font-serif text-lg text-primary">Horarios disponibles</h2>
               <p className="mb-4 text-sm text-on-surface-variant">{selectedDateLabel}</p>
 
-              {slotsState.status === 'error' && slotsState.dateKey === selectedDateKey ? (
-                <div className="space-y-3 text-sm text-on-surface-variant">
-                  <p>No pudimos cargar los horarios.</p>
-                  <button
-                    type="button"
-                    onClick={() => setSlotsAttempt((attempt) => attempt + 1)}
-                    className="rounded-xl border border-outline-variant bg-white px-4 py-2 font-medium text-on-surface"
-                  >
-                    Reintentar
-                  </button>
+              {slotsFailed ? (
+                <Notice
+                  tone="error"
+                  title="No pudimos cargar los horarios"
+                  action={(
+                    <Button size="sm" variant="secondary" icon={<RotateCcw />} onClick={() => setSlotsAttempt((attempt) => attempt + 1)}>
+                      Reintentar
+                    </Button>
+                  )}
+                />
+              ) : !slotsReady ? (
+                <div role="status" aria-label="Buscando horarios" className="grid grid-cols-3 gap-2 sm:grid-cols-4">
+                  {Array.from({ length: 8 }, (_, index) => <Skeleton key={index} className="h-11" />)}
                 </div>
-              ) : slotsLoading ? (
-                <p className="py-4 text-sm text-on-surface-variant">Buscando horarios...</p>
-              ) : (
-                <div className="grid grid-cols-3 gap-3 sm:grid-cols-4">
-                  {visibleSlots.length > 0 ? visibleSlots.map((time) => (
+              ) : visibleSlots.length > 0 ? (
+                <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
+                  {visibleSlots.map((time) => (
                     <button
                       key={time}
                       type="button"
@@ -396,110 +439,121 @@ export default function Booking() {
                         setNotice('');
                       }}
                       aria-pressed={selectedTime === time}
-                      className={`rounded-xl border p-3 text-sm font-medium transition-all ${selectedTime === time ? 'border-primary-dim bg-primary-dim text-white shadow-[0_4px_12px_rgba(232,160,160,0.3)]' : 'border-outline-variant bg-surface-bright hover:border-primary-dim'}`}
+                      className={cn(
+                        'min-h-11 rounded-control border text-[15px] font-medium transition-colors',
+                        selectedTime === time
+                          ? 'border-primary bg-primary text-on-primary shadow-sm'
+                          : 'border-outline-variant bg-white text-on-surface hover:border-primary-dim',
+                      )}
                     >
                       {time}
                     </button>
-                  )) : (
-                    <p className="col-span-full py-4 text-sm text-on-surface-variant">
-                      {noAvailabilityInRange
-                        ? 'No hay turnos disponibles en las próximas dos semanas. Escribinos por WhatsApp y lo coordinamos.'
-                        : 'No hay turnos disponibles este día. Probá con otra fecha.'}
-                    </p>
-                  )}
+                  ))}
                 </div>
+              ) : (
+                <p className="rounded-control bg-surface-container-lowest px-4 py-3 text-sm text-on-surface-variant">
+                  {noAvailabilityInRange
+                    ? 'No hay turnos disponibles en las próximas dos semanas. Escribinos por WhatsApp y lo coordinamos.'
+                    : 'No hay turnos disponibles este día. Probá con otra fecha.'}
+                </p>
               )}
             </div>
-          </div>
+          </Card>
 
-          <button
-            type="button"
-            disabled={!selectedTime}
-            onClick={() => setStep(2)}
-            className="w-full rounded-xl bg-primary-dim px-8 py-4 text-[15px] font-semibold text-white transition-all hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
-          >
+          <Button size="lg" block disabled={!selectedTime} onClick={() => setStep(2)}>
             Continuar
-          </button>
+          </Button>
+          {!selectedTime && (
+            <p className="mt-2 text-center text-xs text-on-surface-variant">Elegí un horario para continuar.</p>
+          )}
         </div>
       )}
 
       {step === 2 && selectedTime && (
-        <div>
-          <h1 className="mb-2 font-serif text-3xl text-primary">Resumen del turno</h1>
-          <p className="mb-8 font-light text-on-surface-variant">Revisá los detalles y completá tus datos.</p>
+        <form onSubmit={(event) => void handleConfirm(event)} noValidate>
+          <h1 className="font-serif text-3xl leading-tight text-primary">Tus datos</h1>
+          <p className="mb-6 mt-2 text-on-surface-variant">Revisá el turno y completá tu nombre.</p>
 
-          <div className="relative mb-8 space-y-4 overflow-hidden rounded-[16px] border border-primary-container bg-background p-6 shadow-sm">
-            <div className="flex items-center justify-between border-b border-primary-container pb-4">
-              <div>
-                <p className="mb-1 text-[12px] text-on-surface-variant">Servicio</p>
-                <p className="text-[15px] font-medium text-primary">{bookableService.name}</p>
-                <p className="mt-1 text-[12px] text-on-surface-variant">Atiende: {getEmployeeNameWithFallback(bookableService)}</p>
+          <Card className="mb-6">
+            <dl className="space-y-4 text-sm">
+              <div className="flex gap-3">
+                <Sparkles className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
+                <div className="min-w-0 flex-1">
+                  <dt className="text-xs text-on-surface-variant">Servicio</dt>
+                  <dd className="font-medium text-on-surface">{bookableService.name}</dd>
+                </div>
+                <dd className="shrink-0 font-semibold text-primary">{formatCurrency(bookableService.price)}</dd>
               </div>
-              <p className="text-[14px] font-bold text-primary">{formatCurrency(bookableService.price)}</p>
-            </div>
-
-            <div className="pb-2">
-              <p className="mb-1 text-[12px] text-on-surface-variant">Fecha y hora</p>
-              <p className="text-[14px] text-on-surface">{selectedDateLabel}</p>
-              <p className="mt-1 text-[12px] text-on-surface-variant">
-                {selectedTime} hs · {formatDuration(bookableService.durationMinutes)}
-              </p>
-            </div>
+              <div className="flex gap-3">
+                <CalendarDays className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
+                <div>
+                  <dt className="text-xs text-on-surface-variant">Fecha y hora</dt>
+                  <dd className="font-medium text-on-surface">{selectedDateLabel}</dd>
+                  <dd className="text-on-surface-variant">
+                    {selectedTime} hs · {formatDuration(bookableService.durationMinutes)}
+                  </dd>
+                </div>
+              </div>
+              <div className="flex gap-3">
+                <UserRound className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
+                <div>
+                  <dt className="text-xs text-on-surface-variant">Te atiende</dt>
+                  <dd className="font-medium text-on-surface">{employeeName}</dd>
+                </div>
+              </div>
+            </dl>
 
             {settings.depositAmount > 0 && (
-              <div className="rounded-xl bg-primary-container p-4 text-sm text-on-primary-container">
-                Seña sugerida: <strong>{formatCurrency(settings.depositAmount)}</strong>
-                {settings.depositAlias ? <> al alias <strong>{settings.depositAlias}</strong></> : null}
+              <div className="mt-5 flex gap-3 rounded-control bg-primary-container px-4 py-3 text-sm text-on-primary-container">
+                <Wallet className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                <p>
+                  Seña sugerida: <strong>{formatCurrency(settings.depositAmount)}</strong>
+                  {settings.depositAlias ? <> al alias <strong>{settings.depositAlias}</strong></> : null}
+                </p>
               </div>
             )}
-          </div>
+          </Card>
 
-          <div className="mb-8 space-y-4">
-            <div>
-              <label htmlFor="booking-first-name" className="mb-1 block text-xs font-semibold uppercase tracking-wide text-on-surface-variant">Nombre</label>
-              <input
-                id="booking-first-name"
+          <div className="mb-6 grid gap-4 sm:grid-cols-2">
+            <Field label="Nombre">
+              <Input
                 type="text"
+                name="given-name"
                 autoComplete="given-name"
-                maxLength={50}
+                autoCapitalize="words"
+                maxLength={MAX_CLIENT_NAME_LENGTH}
                 value={firstName}
                 onChange={(event) => setFirstName(event.target.value)}
-                className="w-full rounded-xl border border-outline-variant bg-white px-4 py-3 text-on-surface transition-colors focus:border-primary focus:ring-0"
                 placeholder="Tu nombre"
+                required
               />
-            </div>
-            <div>
-              <label htmlFor="booking-last-name" className="mb-1 block text-xs font-semibold uppercase tracking-wide text-on-surface-variant">Apellido</label>
-              <input
-                id="booking-last-name"
+            </Field>
+            <Field label="Apellido">
+              <Input
                 type="text"
+                name="family-name"
                 autoComplete="family-name"
-                maxLength={50}
+                autoCapitalize="words"
+                maxLength={MAX_CLIENT_NAME_LENGTH}
                 value={lastName}
                 onChange={(event) => setLastName(event.target.value)}
-                className="w-full rounded-xl border border-outline-variant bg-white px-4 py-3 text-on-surface transition-colors focus:border-primary focus:ring-0"
                 placeholder="Tu apellido"
+                required
               />
-            </div>
+            </Field>
           </div>
 
-          {bookingError && (
-            <div role="alert" className="mb-4 rounded-xl border border-error-container bg-error-container px-4 py-3 text-sm text-error">
-              {bookingError}
-            </div>
-          )}
+          {bookingError && <Notice tone="error" className="mb-4">{bookingError}</Notice>}
 
-          <button
-            type="button"
-            disabled={!canSubmit}
-            onClick={() => void handleConfirm()}
-            className="flex w-full items-center justify-center gap-2 rounded-xl bg-primary-dim px-8 py-4 text-[15px] font-semibold text-white transition-all hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
-          >
+          <Button type="submit" size="lg" block disabled={!canSubmit} loading={booking} iconAfter={<Send />}>
             {booking ? 'Confirmando...' : 'Confirmar y enviar WhatsApp'}
-            <span className="material-symbols-outlined text-[20px]">send</span>
-          </button>
-        </div>
+          </Button>
+          <p className="mt-3 flex items-start justify-center gap-1.5 text-center text-xs text-on-surface-variant">
+            <Clock className="mt-px size-3.5 shrink-0" aria-hidden="true" />
+            El turno queda pendiente hasta que te lo confirmemos por WhatsApp.
+          </p>
+        </form>
       )}
-    </Layout>
+    </>
   );
 }

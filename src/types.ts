@@ -41,6 +41,19 @@ export interface Appointment {
   employeeName?: string;
 }
 
+/** Resumen que la reserva pública le pasa a la pantalla de confirmación. */
+export interface ReservationSummary {
+  clientFirstName: string;
+  serviceName: string;
+  employeeName: string;
+  dateLabel: string;
+  startTime: string;
+  durationMinutes: number;
+  price: number;
+  depositAmount: number;
+  depositAlias: string;
+}
+
 export interface GalleryImage {
   src: string;
   alt: string;

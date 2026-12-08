@@ -249,3 +249,5 @@ export function useSettingsAutosave(enabled: boolean) {
     flush,
   };
 }
+
+export type SettingsAutosave = ReturnType<typeof useSettingsAutosave>;
