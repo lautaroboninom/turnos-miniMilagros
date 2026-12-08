@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { capitalize, formatCurrency, formatDuration, parseLocalizedNumber, roundCurrency } from './format';
-import { formatDateKeyShort, formatDateLong, isValidDateKey, shiftDateKey } from './dates';
+import { capitalize, formatCurrency, formatDuration, formatTimeCompact, parseLocalizedNumber, roundCurrency } from './format';
+import {
+  formatDateKeyShort,
+  formatDateLong,
+  formatMonthLong,
+  getMonthGridDateKeys,
+  isValidDateKey,
+  shiftDateKey,
+  shiftDateKeyByMonths,
+} from './dates';
 import { DEFAULT_EMPLOYEE, resolveEmployeeName, withDefaultEmployee } from './employees';
 
 // Intl usa espacios duros entre el símbolo y el número.
@@ -26,6 +34,20 @@ describe('formatDuration', () => {
     expect(formatDuration(35)).toBe('35 min');
     expect(formatDuration(60)).toBe('1 h');
     expect(formatDuration(90)).toBe('1 h 30 min');
+  });
+});
+
+describe('formatTimeCompact', () => {
+  it('abrevia las horas en punto y deja los minutos si los hay', () => {
+    expect(formatTimeCompact('13:00')).toBe('13hs');
+    expect(formatTimeCompact('08:00')).toBe('8hs');
+    expect(formatTimeCompact('14:30')).toBe('14:30');
+    expect(formatTimeCompact('09:15')).toBe('9:15');
+  });
+
+  it('deja tal cual un horario que no entiende', () => {
+    expect(formatTimeCompact('')).toBe('');
+    expect(formatTimeCompact('a las 5')).toBe('a las 5');
   });
 });
 
@@ -63,6 +85,30 @@ describe('fechas', () => {
     expect(formatDateLong(new Date(2026, 11, 7))).toBe('lunes 7 de diciembre');
     expect(capitalize(formatDateLong(new Date(2026, 11, 7)))).toBe('Lunes 7 de diciembre');
     expect(formatDateKeyShort('2026-12-07')).toBe('07/12/2026');
+    expect(formatMonthLong('2026-12-08')).toBe('diciembre 2026');
+  });
+
+  it('desplaza meses y usa el último día si el día no existe', () => {
+    expect(shiftDateKeyByMonths('2026-12-08', 1)).toBe('2027-01-08');
+    expect(shiftDateKeyByMonths('2026-12-08', -1)).toBe('2026-11-08');
+    expect(shiftDateKeyByMonths('2027-01-31', 1)).toBe('2027-02-28');
+  });
+
+  it('arma la grilla del mes en semanas de lunes a domingo', () => {
+    // Diciembre 2026 empieza un martes y termina un jueves.
+    const december = getMonthGridDateKeys('2026-12-08');
+    expect(december[0]).toBe('2026-11-30');
+    expect(december[december.length - 1]).toBe('2027-01-03');
+    expect(december).toHaveLength(35);
+
+    // Febrero 2027 empieza un lunes y termina un domingo: cuatro semanas justas.
+    const february = getMonthGridDateKeys('2027-02-14');
+    expect(february[0]).toBe('2027-02-01');
+    expect(february[february.length - 1]).toBe('2027-02-28');
+    expect(february).toHaveLength(28);
+
+    // Agosto 2027 necesita seis semanas.
+    expect(getMonthGridDateKeys('2027-08-01')).toHaveLength(42);
   });
 });
 

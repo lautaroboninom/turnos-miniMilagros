@@ -33,6 +33,15 @@ export const formatDuration = (minutes: unknown) => {
   return `${hours} h ${remainingMinutes} min`;
 };
 
+/** "13hs" si es en punto y "14:30" si no, como se anotan los turnos a mano. */
+export const formatTimeCompact = (time: string) => {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(time);
+  if (!match) return time;
+
+  const hours = Number(match[1]);
+  return match[2] === '00' ? `${hours}hs` : `${hours}:${match[2]}`;
+};
+
 /** Acepta "1.500,50", "1,500.50", "1500.5" o "35". */
 export const parseLocalizedNumber = (value?: string | null) => {
   const trimmed = (value || '').trim().replace(/\s+/g, '');

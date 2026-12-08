@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  List,
   MessageCircle,
   Pencil,
   Plus,
@@ -33,7 +34,17 @@ import { db, getFirestoreErrorMessage, logFirestoreError, OperationType } from '
 import type { AdminData } from '../../hooks/useAdminData';
 import { useAppointmentContacts, type AppointmentContact } from '../../hooks/useAppointmentContacts';
 import { findOverlappingAppointment, isBusinessDay, isValidTimeValue } from '../../lib/availability';
-import { formatDateKeyLong, getTodayDateKey, isValidDateKey, parseDateKey, shiftDateKey } from '../../lib/dates';
+import {
+  formatDateKeyLong,
+  formatMonthLong,
+  getMonthGridDateKeys,
+  getMonthPrefix,
+  getTodayDateKey,
+  isValidDateKey,
+  parseDateKey,
+  shiftDateKey,
+  shiftDateKeyByMonths,
+} from '../../lib/dates';
 import { getEmployeeIdWithFallback, resolveEmployeeName } from '../../lib/employees';
 import { capitalize, formatCurrency, formatDuration } from '../../lib/format';
 import { cn } from '../../lib/utils';
@@ -41,11 +52,38 @@ import { buildClientMessage, buildWhatsAppWebUrl } from '../../lib/whatsapp';
 import type { Appointment, StudioSettings } from '../../types';
 import AppointmentEditor, { type AppointmentSavedResult } from './AppointmentEditor';
 import { APPOINTMENT_STATUS_LABELS, APPOINTMENT_STATUS_TONES, pluralize } from './constants';
+import MonthCalendar from './MonthCalendar';
 import { AdminSectionHeader, ListSkeleton, useEditorState } from './shared';
 
 const STRIP_DAYS = 14;
 const PENDING_PREVIEW_COUNT = 3;
 const ALL_EMPLOYEES = 'todas';
+
+type CalendarView = 'day' | 'month';
+
+const VIEW_OPTIONS = [
+  { id: 'day', label: 'Día', icon: List },
+  { id: 'month', label: 'Mes', icon: CalendarDays },
+] as const satisfies readonly { id: CalendarView; label: string; icon: typeof List }[];
+
+/** La vista elegida con el selector se recuerda en este dispositivo. */
+const VIEW_STORAGE_KEY = 'minimilagros:turnos-vista';
+
+const readStoredView = (): CalendarView => {
+  try {
+    return window.localStorage.getItem(VIEW_STORAGE_KEY) === 'month' ? 'month' : 'day';
+  } catch {
+    return 'day';
+  }
+};
+
+const storeView = (view: CalendarView) => {
+  try {
+    window.localStorage.setItem(VIEW_STORAGE_KEY, view);
+  } catch {
+    // Sin almacenamiento (modo privado): la vista se elige de nuevo al volver.
+  }
+};
 
 const TIME_COLUMN_CLASSES: Record<Appointment['status'], string> = {
   pending: 'bg-pending-container text-pending',
@@ -72,6 +110,19 @@ const formatDateKeyCompact = (dateKey: string) => (
 
 type DayStats = { active: number; pending: number };
 
+type PeriodStats = DayStats & { confirmedTotal: number };
+
+/** "5 turnos · 2 pendientes · $ 30.000 confirmados" */
+const summarizePeriod = ({ active, pending, confirmedTotal }: PeriodStats) => (
+  active === 0
+    ? 'Sin turnos activos'
+    : [
+      pluralize(active, 'turno', 'turnos'),
+      pending > 0 ? pluralize(pending, 'pendiente', 'pendientes') : '',
+      confirmedTotal > 0 ? `${formatCurrency(confirmedTotal)} confirmados` : '',
+    ].filter(Boolean).join(' · ')
+);
+
 type EditorTarget = { appointment: Appointment | null; date: string };
 
 type AppointmentsTabProps = {
@@ -85,6 +136,9 @@ export default function AppointmentsTab({ data, settings }: AppointmentsTabProps
   const toast = useToast();
   const editor = useEditorState<EditorTarget>();
   const stripRef = useRef<HTMLDivElement>(null);
+  const calendarRef = useRef<HTMLDivElement>(null);
+  const scrollToCalendarRef = useRef(false);
+  const [view, setView] = useState<CalendarView>(readStoredView);
   const [selectedDate, setSelectedDate] = useState(getTodayDateKey);
   const [employeeFilter, setEmployeeFilter] = useState(ALL_EMPLOYEES);
   const [showAllPending, setShowAllPending] = useState(false);
@@ -93,6 +147,8 @@ export default function AppointmentsTab({ data, settings }: AppointmentsTabProps
 
   const todayKey = getTodayDateKey();
   const isToday = selectedDate === todayKey;
+  const isMonthView = view === 'month';
+  const monthPrefix = getMonthPrefix(selectedDate);
   const hasManyEmployees = employees.length > 1;
   const activeFilter = hasManyEmployees && employees.some((employee) => employee.id === employeeFilter)
     ? employeeFilter
@@ -135,29 +191,39 @@ export default function AppointmentsTab({ data, settings }: AppointmentsTabProps
     return Array.from({ length: STRIP_DAYS }, (_, index) => shiftDateKey(startKey, index));
   }, [selectedDate, todayKey]);
 
+  // Primer día de la grilla del mes (puede ser del mes anterior).
+  const monthGridStartKey = useMemo(() => getMonthGridDateKeys(`${monthPrefix}-01`)[0], [monthPrefix]);
+
   // Si se mira una fecha anterior a lo cargado, el panel trae también esos turnos.
-  const stripStartKey = stripDateKeys[0];
+  const rangeStartKey = isMonthView ? monthGridStartKey : stripDateKeys[0];
   useEffect(() => {
-    ensureAppointmentsSince(stripStartKey);
-  }, [ensureAppointmentsSince, stripStartKey]);
-  const appointmentsLoaded = appointmentsLoadedSince !== null && stripStartKey >= appointmentsLoadedSince;
+    ensureAppointmentsSince(rangeStartKey);
+  }, [ensureAppointmentsSince, rangeStartKey]);
+  const appointmentsLoaded = appointmentsLoadedSince !== null && rangeStartKey >= appointmentsLoadedSince;
 
   const visiblePending = showAllPending ? upcomingPending : upcomingPending.slice(0, PENDING_PREVIEW_COUNT);
   const contacts = useAppointmentContacts(
-    [...dayAppointments, ...visiblePending].map((appointment) => appointment.id),
+    [...(isMonthView ? [] : dayAppointments), ...visiblePending].map((appointment) => appointment.id),
   );
 
   const dayStats = statsByDate.get(selectedDate) ?? { active: 0, pending: 0 };
-  const confirmedTotal = dayAppointments
-    .filter((appointment) => appointment.status === 'confirmed')
-    .reduce((total, appointment) => total + (Number(appointment.price) || 0), 0);
-  const daySummary = dayStats.active === 0
-    ? 'Sin turnos activos'
-    : [
-      pluralize(dayStats.active, 'turno', 'turnos'),
-      dayStats.pending > 0 ? pluralize(dayStats.pending, 'pendiente', 'pendientes') : '',
-      confirmedTotal > 0 ? `${formatCurrency(confirmedTotal)} confirmados` : '',
-    ].filter(Boolean).join(' · ');
+  const daySummary = summarizePeriod({
+    ...dayStats,
+    confirmedTotal: dayAppointments
+      .filter((appointment) => appointment.status === 'confirmed')
+      .reduce((total, appointment) => total + (Number(appointment.price) || 0), 0),
+  });
+
+  const monthSummary = useMemo(() => {
+    const stats: PeriodStats = { active: 0, pending: 0, confirmedTotal: 0 };
+    visibleAppointments.forEach((appointment) => {
+      if (appointment.status === 'cancelled' || getMonthPrefix(appointment.date) !== monthPrefix) return;
+      stats.active += 1;
+      if (appointment.status === 'pending') stats.pending += 1;
+      if (appointment.status === 'confirmed') stats.confirmedTotal += Number(appointment.price) || 0;
+    });
+    return summarizePeriod(stats);
+  }, [visibleAppointments, monthPrefix]);
 
   // Mantener visible el día elegido dentro de la tira (sin mover la página).
   useEffect(() => {
@@ -169,11 +235,37 @@ export default function AppointmentsTab({ data, settings }: AppointmentsTabProps
       left: selectedButton.offsetLeft - strip.clientWidth / 2 + selectedButton.clientWidth / 2,
       behavior: 'smooth',
     });
-  }, [selectedDate, stripDateKeys]);
+  }, [selectedDate, stripDateKeys, view]);
+
+  // Al abrir un día desde el mes, si la página quedó más abajo, volver al encabezado del día.
+  useEffect(() => {
+    if (!scrollToCalendarRef.current || isMonthView) return;
+    scrollToCalendarRef.current = false;
+
+    const calendar = calendarRef.current;
+    const headerHeight = document.querySelector('header')?.getBoundingClientRect().height ?? 0;
+    if (calendar && calendar.getBoundingClientRect().top < headerHeight) {
+      calendar.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    }
+  }, [isMonthView]);
 
   const changeDate = (nextDate: string) => {
     setSelectedDate(isValidDateKey(nextDate) ? nextDate : getTodayDateKey());
     setActionError('');
+  };
+
+  const chooseView = (nextView: CalendarView) => {
+    setView(nextView);
+    storeView(nextView);
+  };
+
+  /** Muestra la agenda de ese día (sin cambiar la vista que se recuerda). */
+  const openDay = (dateKey: string) => {
+    changeDate(dateKey);
+    if (isMonthView) {
+      scrollToCalendarRef.current = true;
+      setView('day');
+    }
   };
 
   const changeStatus = async (appointment: Appointment, status: Appointment['status']) => {
@@ -275,11 +367,43 @@ export default function AppointmentsTab({ data, settings }: AppointmentsTabProps
     <div>
       <AdminSectionHeader
         title="Turnos"
-        description="Confirmá, cancelá o editá los turnos de cada día."
+        description={isMonthView
+          ? 'Tocá un día para ver sus turnos y confirmarlos o editarlos.'
+          : 'Confirmá, cancelá o editá los turnos de cada día.'}
         actions={(
-          <Button icon={<Plus />} onClick={() => editor.open({ appointment: null, date: selectedDate })}>
-            Nuevo turno
-          </Button>
+          <>
+            <div
+              role="group"
+              aria-label="Vista del calendario"
+              className="inline-flex rounded-control border border-outline-variant bg-white p-0.5"
+            >
+              {VIEW_OPTIONS.map((option) => {
+                const Icon = option.icon;
+                const selected = option.id === view;
+
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => chooseView(option.id)}
+                    className={cn(
+                      'inline-flex min-h-[2.375rem] items-center gap-1.5 rounded-[0.625rem] px-3 text-sm font-medium transition-colors [&_svg]:size-4',
+                      selected
+                        ? 'bg-primary-container text-on-primary-container'
+                        : 'text-on-surface-variant hover:bg-surface-container-highest hover:text-on-surface',
+                    )}
+                  >
+                    <Icon aria-hidden="true" />
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+            <Button icon={<Plus />} onClick={() => editor.open({ appointment: null, date: selectedDate })}>
+              Nuevo turno
+            </Button>
+          </>
         )}
       />
 
@@ -298,7 +422,7 @@ export default function AppointmentsTab({ data, settings }: AppointmentsTabProps
                 <li key={appointment.id} className="flex items-center gap-2 px-4 py-2.5">
                   <button
                     type="button"
-                    onClick={() => changeDate(appointment.date)}
+                    onClick={() => openDay(appointment.date)}
                     className="min-w-0 flex-1 rounded-control py-1 text-left hover:text-primary"
                     title="Ver el día"
                   >
@@ -334,108 +458,169 @@ export default function AppointmentsTab({ data, settings }: AppointmentsTabProps
         </Card>
       )}
 
-      <Card padding="none" className="mb-5 overflow-hidden">
-        <div className="flex items-center gap-2 p-3 sm:p-4">
-          <IconButton
-            label="Día anterior"
-            icon={<ChevronLeft />}
-            variant="secondary"
-            onClick={() => changeDate(shiftDateKey(selectedDate, -1))}
-          />
-          <div className="min-w-0 flex-1 text-center" aria-live="polite">
-            <p className="text-balance font-serif text-lg leading-tight text-primary">
-              {isToday ? 'Hoy, ' : ''}{isToday ? formatDateKeyLong(selectedDate) : capitalize(formatDateKeyLong(selectedDate))}
-            </p>
-            <p className="text-xs text-on-surface-variant">{appointmentsLoaded ? daySummary : 'Cargando turnos…'}</p>
+      {isMonthView ? (
+        <Card padding="none" className="mb-5 overflow-hidden">
+          <div className="flex items-center gap-2 p-3 sm:p-4">
+            <IconButton
+              label="Mes anterior"
+              icon={<ChevronLeft />}
+              variant="secondary"
+              onClick={() => changeDate(shiftDateKeyByMonths(selectedDate, -1))}
+            />
+            <div className="min-w-0 flex-1 text-center" aria-live="polite">
+              <p className="text-balance font-serif text-lg leading-tight text-primary">
+                {capitalize(formatMonthLong(selectedDate))}
+              </p>
+              <p className="text-xs text-on-surface-variant">{appointmentsLoaded ? monthSummary : 'Cargando turnos…'}</p>
+            </div>
+            <IconButton
+              label="Mes siguiente"
+              icon={<ChevronRight />}
+              variant="secondary"
+              onClick={() => changeDate(shiftDateKeyByMonths(selectedDate, 1))}
+            />
           </div>
-          <IconButton
-            label="Día siguiente"
-            icon={<ChevronRight />}
-            variant="secondary"
-            onClick={() => changeDate(shiftDateKey(selectedDate, 1))}
+
+          <MonthCalendar
+            selectedDate={selectedDate}
+            todayKey={todayKey}
+            appointments={visibleAppointments}
+            loaded={appointmentsLoaded}
+            onOpenDay={openDay}
           />
-        </div>
 
-        <div
-          ref={stripRef}
-          className="no-scrollbar flex gap-1.5 overflow-x-auto border-t border-outline-variant px-3 py-3 sm:px-4"
-        >
-          {stripDateKeys.map((dateKey) => {
-            const date = parseDateKey(dateKey);
-            const stats = statsByDate.get(dateKey);
-            const isSelected = dateKey === selectedDate;
-            const isClosed = !isBusinessDay(date);
-            const isDayToday = dateKey === todayKey;
-            const countLabel = stats ? pluralize(stats.active, 'turno', 'turnos') : 'sin turnos';
-            const pendingLabel = stats?.pending ? `, ${pluralize(stats.pending, 'pendiente', 'pendientes')}` : '';
+          <div className="flex flex-wrap items-center gap-2 border-t border-outline-variant p-3 sm:p-4">
+            <Button variant={isToday ? 'soft' : 'secondary'} disabled={isToday} onClick={() => changeDate(todayKey)}>
+              Hoy
+            </Button>
+            {hasManyEmployees && (
+              <Field label="Ver turnos de" hideLabel className="min-w-0 flex-1 sm:w-56 sm:flex-none">
+                <Select value={activeFilter} onChange={(event) => setEmployeeFilter(event.target.value)}>
+                  <option value={ALL_EMPLOYEES}>Todas las empleadas</option>
+                  {employees.map((employee) => (
+                    <option key={employee.id} value={employee.id}>{employee.name}</option>
+                  ))}
+                </Select>
+              </Field>
+            )}
+            <div className="flex items-center gap-3 text-xs text-on-surface-variant sm:ml-auto">
+              <span className="inline-flex items-center gap-1.5">
+                <span aria-hidden="true" className="size-3 rounded-[0.2rem] border border-pending/30 bg-pending-container" />
+                Pendiente
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span aria-hidden="true" className="size-3 rounded-[0.2rem] border border-confirmed/30 bg-confirmed-container" />
+                Confirmado
+              </span>
+            </div>
+          </div>
+        </Card>
+      ) : (
+        <div ref={calendarRef} className="scroll-mt-20 md:scroll-mt-32">
+          <Card padding="none" className="mb-5 overflow-hidden">
+            <div className="flex items-center gap-2 p-3 sm:p-4">
+              <IconButton
+                label="Día anterior"
+                icon={<ChevronLeft />}
+                variant="secondary"
+                onClick={() => changeDate(shiftDateKey(selectedDate, -1))}
+              />
+              <div className="min-w-0 flex-1 text-center" aria-live="polite">
+                <p className="text-balance font-serif text-lg leading-tight text-primary">
+                  {isToday ? 'Hoy, ' : ''}{isToday ? formatDateKeyLong(selectedDate) : capitalize(formatDateKeyLong(selectedDate))}
+                </p>
+                <p className="text-xs text-on-surface-variant">{appointmentsLoaded ? daySummary : 'Cargando turnos…'}</p>
+              </div>
+              <IconButton
+                label="Día siguiente"
+                icon={<ChevronRight />}
+                variant="secondary"
+                onClick={() => changeDate(shiftDateKey(selectedDate, 1))}
+              />
+            </div>
 
-            return (
-              <button
-                key={dateKey}
-                type="button"
-                onClick={() => changeDate(dateKey)}
-                aria-pressed={isSelected}
-                aria-label={`${capitalize(formatDateKeyLong(dateKey))}${isDayToday ? ' (hoy)' : ''}: ${countLabel}${pendingLabel}`}
-                className={cn(
-                  'relative flex min-h-16 min-w-[3.25rem] shrink-0 flex-col items-center justify-center rounded-control border px-1.5 py-1.5 transition-colors',
-                  isSelected
-                    ? 'border-primary bg-primary text-on-primary shadow-sm'
-                    : isClosed
-                      ? 'border-transparent bg-surface-container-lowest text-on-surface-variant/60 hover:border-outline-variant'
-                      : 'border-outline-variant bg-white text-on-surface hover:border-primary-dim',
-                )}
-              >
-                <span className="text-[10px] font-semibold uppercase tracking-wide">
-                  {isDayToday ? 'Hoy' : format(date, 'EEE', { locale: es }).replace('.', '')}
-                </span>
-                <span className="font-serif text-lg leading-tight">{format(date, 'd')}</span>
-                <span
-                  className={cn(
-                    'mt-0.5 min-w-5 rounded-full px-1 text-[11px] font-semibold leading-4',
-                    !stats && 'opacity-0',
-                    stats && (isSelected ? 'bg-white/25' : 'bg-primary-container text-on-primary-container'),
-                  )}
-                  aria-hidden="true"
-                >
-                  {stats?.active ?? 0}
-                </span>
-                {stats?.pending ? (
-                  <span
-                    aria-hidden="true"
+            <div
+              ref={stripRef}
+              className="no-scrollbar flex gap-1.5 overflow-x-auto border-t border-outline-variant px-3 py-3 sm:px-4"
+            >
+              {stripDateKeys.map((dateKey) => {
+                const date = parseDateKey(dateKey);
+                const stats = statsByDate.get(dateKey);
+                const isSelected = dateKey === selectedDate;
+                const isClosed = !isBusinessDay(date);
+                const isDayToday = dateKey === todayKey;
+                const countLabel = stats ? pluralize(stats.active, 'turno', 'turnos') : 'sin turnos';
+                const pendingLabel = stats?.pending ? `, ${pluralize(stats.pending, 'pendiente', 'pendientes')}` : '';
+
+                return (
+                  <button
+                    key={dateKey}
+                    type="button"
+                    onClick={() => changeDate(dateKey)}
+                    aria-pressed={isSelected}
+                    aria-label={`${capitalize(formatDateKeyLong(dateKey))}${isDayToday ? ' (hoy)' : ''}: ${countLabel}${pendingLabel}`}
                     className={cn(
-                      'absolute right-1 top-1 size-2 rounded-full',
-                      isSelected ? 'bg-white' : 'bg-pending',
+                      'relative flex min-h-16 min-w-[3.25rem] shrink-0 flex-col items-center justify-center rounded-control border px-1.5 py-1.5 transition-colors',
+                      isSelected
+                        ? 'border-primary bg-primary text-on-primary shadow-sm'
+                        : isClosed
+                          ? 'border-transparent bg-surface-container-lowest text-on-surface-variant/60 hover:border-outline-variant'
+                          : 'border-outline-variant bg-white text-on-surface hover:border-primary-dim',
                     )}
-                  />
-                ) : null}
-              </button>
-            );
-          })}
-        </div>
+                  >
+                    <span className="text-[10px] font-semibold uppercase tracking-wide">
+                      {isDayToday ? 'Hoy' : format(date, 'EEE', { locale: es }).replace('.', '')}
+                    </span>
+                    <span className="font-serif text-lg leading-tight">{format(date, 'd')}</span>
+                    <span
+                      className={cn(
+                        'mt-0.5 min-w-5 rounded-full px-1 text-[11px] font-semibold leading-4',
+                        !stats && 'opacity-0',
+                        stats && (isSelected ? 'bg-white/25' : 'bg-primary-container text-on-primary-container'),
+                      )}
+                      aria-hidden="true"
+                    >
+                      {stats?.active ?? 0}
+                    </span>
+                    {stats?.pending ? (
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          'absolute right-1 top-1 size-2 rounded-full',
+                          isSelected ? 'bg-white' : 'bg-pending',
+                        )}
+                      />
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
 
-        <div className="flex flex-wrap items-end gap-2 border-t border-outline-variant p-3 sm:p-4">
-          <Button variant={isToday ? 'soft' : 'secondary'} disabled={isToday} onClick={() => changeDate(todayKey)}>
-            Hoy
-          </Button>
-          <Field label="Ir a una fecha" hideLabel className="min-w-0 flex-1">
-            <Input type="date" value={selectedDate} onChange={(event) => changeDate(event.target.value)} />
-          </Field>
-          {hasManyEmployees && (
-            <Field label="Ver turnos de" hideLabel className="w-full sm:w-56">
-              <Select value={activeFilter} onChange={(event) => setEmployeeFilter(event.target.value)}>
-                <option value={ALL_EMPLOYEES}>Todas las empleadas</option>
-                {employees.map((employee) => (
-                  <option key={employee.id} value={employee.id}>{employee.name}</option>
-                ))}
-              </Select>
-            </Field>
-          )}
+            <div className="flex flex-wrap items-end gap-2 border-t border-outline-variant p-3 sm:p-4">
+              <Button variant={isToday ? 'soft' : 'secondary'} disabled={isToday} onClick={() => changeDate(todayKey)}>
+                Hoy
+              </Button>
+              <Field label="Ir a una fecha" hideLabel className="min-w-0 flex-1">
+                <Input type="date" value={selectedDate} onChange={(event) => changeDate(event.target.value)} />
+              </Field>
+              {hasManyEmployees && (
+                <Field label="Ver turnos de" hideLabel className="w-full sm:w-56">
+                  <Select value={activeFilter} onChange={(event) => setEmployeeFilter(event.target.value)}>
+                    <option value={ALL_EMPLOYEES}>Todas las empleadas</option>
+                    {employees.map((employee) => (
+                      <option key={employee.id} value={employee.id}>{employee.name}</option>
+                    ))}
+                  </Select>
+                </Field>
+              )}
+            </div>
+          </Card>
         </div>
-      </Card>
+      )}
 
       {actionError && <Notice tone="error" className="mb-4">{actionError}</Notice>}
 
-      {!appointmentsLoaded ? (
+      {isMonthView ? null : !appointmentsLoaded ? (
         <ListSkeleton rows={3} />
       ) : dayAppointments.length === 0 ? (
         <EmptyState

@@ -1,4 +1,16 @@
-import { addDays, format, isValid, parse, startOfDay } from 'date-fns';
+import {
+  addDays,
+  addMonths,
+  eachDayOfInterval,
+  endOfMonth,
+  endOfWeek,
+  format,
+  isValid,
+  parse,
+  startOfDay,
+  startOfMonth,
+  startOfWeek,
+} from 'date-fns';
 import { es } from 'date-fns/locale';
 
 export const DATE_KEY_FORMAT = 'yyyy-MM-dd';
@@ -20,6 +32,32 @@ export const shiftDateKey = (value: string, amount: number) => {
   const baseDate = isValidDateKey(value) ? parseDateKey(value) : new Date();
   return getDateKey(addDays(baseDate, amount));
 };
+
+/** La misma fecha N meses después; si ese día no existe (31 de febrero), el último del mes. */
+export const shiftDateKeyByMonths = (value: string, amount: number) => {
+  const baseDate = isValidDateKey(value) ? parseDateKey(value) : new Date();
+  return getDateKey(addMonths(baseDate, amount));
+};
+
+/**
+ * Días de la grilla del mes de esa fecha, de lunes a domingo: incluye los días
+ * de los meses vecinos que completan la primera y la última semana.
+ */
+export const getMonthGridDateKeys = (value: string) => {
+  const baseDate = isValidDateKey(value) ? parseDateKey(value) : new Date();
+  return eachDayOfInterval({
+    start: startOfWeek(startOfMonth(baseDate), { weekStartsOn: 1 }),
+    end: endOfWeek(endOfMonth(baseDate), { weekStartsOn: 1 }),
+  }).map(getDateKey);
+};
+
+/** "2026-12", para saber si una fecha es de ese mes. */
+export const getMonthPrefix = (value: string) => value.slice(0, 7);
+
+/** diciembre 2026 */
+export const formatMonthLong = (value: string) => (
+  isValidDateKey(value) ? format(parseDateKey(value), 'MMMM yyyy', { locale: es }) : value
+);
 
 /** 07/12/2026 */
 export const formatDateKeyShort = (value: string) => (

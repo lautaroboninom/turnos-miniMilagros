@@ -6,3 +6,4 @@ dist/
 .vercel/
 .vercel
 .codex-remote-attachments/
+.claude/

@@ -43,17 +43,14 @@ export const hasPendingGoogleRedirectLogin = () => {
   return window.sessionStorage.getItem(GOOGLE_REDIRECT_PENDING_KEY) === '1';
 };
 
+// El redirect falla en navegadores móviles actuales (Chrome/Safari bloquean el
+// almacenamiento de terceros de firebaseapp.com y la sesión se pierde al volver),
+// así que se usa popup en todos lados y el redirect queda solo como respaldo
+// para navegadores embebidos, donde el popup no existe.
 const shouldPreferGoogleRedirect = () => {
-  if (typeof window === 'undefined' || typeof navigator === 'undefined') {
-    return false;
-  }
-
+  if (typeof navigator === 'undefined') return false;
   const userAgent = navigator.userAgent || '';
-  const isMobileDevice = /Android|iPhone|iPad|iPod|IEMobile|Opera Mini/i.test(userAgent);
-  const isInAppBrowser = /(FBAN|FBAV|Instagram|Line|TikTok|; wv\)|WebView)/i.test(userAgent);
-  const isStandaloneApp = window.matchMedia?.('(display-mode: standalone)')?.matches ?? false;
-
-  return isMobileDevice || isInAppBrowser || isStandaloneApp;
+  return /(FBAN|FBAV|Instagram|Line|TikTok|; wv\)|WebView)/i.test(userAgent);
 };
 
 const shouldFallbackGooglePopupToRedirect = (error: unknown) => {
