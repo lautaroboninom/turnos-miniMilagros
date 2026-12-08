@@ -18,7 +18,7 @@ import { isValidHttpUrl } from './images';
 import { isValidWhatsAppPhone, normalizeWhatsAppPhone } from './whatsapp';
 
 export const DEFAULT_WHATSAPP_PHONE = '5491139244063';
-export const DEFAULT_DEPOSIT_ALIAS = 'bichito.21';
+export const DEFAULT_DEPOSIT_ALIAS = 'studio.mili00';
 export const DEFAULT_SHARE_BACKGROUND_OVERLAY_OPACITY = 30;
 export const MAX_SHARE_BACKGROUND_OVERLAY_OPACITY = 70;
 export const MAX_GALLERY_IMAGES = 20;

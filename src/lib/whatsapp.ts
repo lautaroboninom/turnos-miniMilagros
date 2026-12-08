@@ -177,8 +177,8 @@ export const buildClientMessage = ({
   const closing = depositAmount > 0
     ? [
       alias
-        ? `Para dejarlo confirmado, ¿me transferís la seña de *${deposit}* al alias *${alias}*? Después mandame el comprobante por acá 🧾`
-        : `Para dejarlo confirmado te pido una seña de *${deposit}*. Ahora te paso los datos para transferir 🧾`,
+        ? `Para dejarlo confirmado te pido una seña de *${deposit}*. Te paso mi alias: *${alias}*\nCuando transfieras, mandame el comprobante por acá 🧾`
+        : `Para dejarlo confirmado te pido una seña de *${deposit}*. Ahora te paso mi alias 🧾`,
       '',
       '¡Gracias! 🌸',
     ]

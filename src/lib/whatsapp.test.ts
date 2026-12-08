@@ -131,14 +131,15 @@ describe('buildClientMessage', () => {
       '📅 *Martes 8 de diciembre*',
       '⏰ *10:00 hs*',
       '',
-      'Para dejarlo confirmado, ¿me transferís la seña de *$ 2.000* al alias *mini.milagros*? Después mandame el comprobante por acá 🧾',
+      'Para dejarlo confirmado te pido una seña de *$ 2.000*. Te paso mi alias: *mini.milagros*',
+      'Cuando transfieras, mandame el comprobante por acá 🧾',
       '',
       '¡Gracias! 🌸',
     ]);
   });
 
   it('avisa que pasa los datos si no hay alias', () => {
-    expect(plain(buildClientMessage({ ...base, status: 'pending', depositAmount: 2000 }))).toContain('te pido una seña de *$ 2.000*. Ahora te paso los datos para transferir 🧾');
+    expect(plain(buildClientMessage({ ...base, status: 'pending', depositAmount: 2000 }))).toContain('te pido una seña de *$ 2.000*. Ahora te paso mi alias 🧾');
   });
 
   it('pregunta si viene cuando no hay seña', () => {
