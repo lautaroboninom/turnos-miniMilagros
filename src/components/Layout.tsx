@@ -7,7 +7,7 @@ import { getContactWhatsAppPhone } from '../lib/studioSettings';
 import { cn } from '../lib/utils';
 import { buildWhatsAppWebUrl } from '../lib/whatsapp';
 
-const CONSULTATION_MESSAGE = '¡Hola MiniMilagros! Quería hacer una consulta.';
+const CONSULTATION_MESSAGE = '¡Hola, MiniMilagros! 💖 Quería hacerte una consulta.';
 
 /** Al navegar: va al ancla (#servicios) si la hay, o arriba de todo. */
 function useScrollOnNavigation() {

@@ -1,4 +1,5 @@
-import { formatCurrency, formatDuration } from './format';
+import { addMinutesToTime } from './availability';
+import { capitalize, formatCurrency } from './format';
 
 export const normalizeWhatsAppPhone = (value: unknown) => (
   typeof value === 'string' ? value.replace(/\D/g, '') : ''
@@ -40,8 +41,14 @@ export type ReservationMessageInput = {
   durationMinutes: number;
   price: number;
   depositAmount: number;
+  depositAlias?: string;
 };
 
+/**
+ * Mensaje que la clienta le manda al estudio al reservar. Está en primera persona porque sale
+ * de su WhatsApp, y los datos van uno por renglón con un ícono, para leerlos de un vistazo.
+ * Los *asteriscos* son negrita en WhatsApp.
+ */
 export const buildReservationMessage = ({
   clientName,
   clientPhone,
@@ -52,27 +59,40 @@ export const buildReservationMessage = ({
   durationMinutes,
   price,
   depositAmount,
+  depositAlias = '',
 }: ReservationMessageInput) => {
-  const lines = [
-    '¡Hola MiniMilagros! Te llegó una nueva reserva.',
-    '',
-    `Cliente: ${clientName.trim()}`,
+  const hasDuration = Number.isFinite(durationMinutes) && durationMinutes > 0;
+  const timeRange = hasDuration ? `${startTime} a ${addMinutesToTime(startTime, durationMinutes)} hs` : `${startTime} hs`;
+
+  const details = [
+    `✨ *${serviceName.trim()}*`,
+    `📅 *${capitalize(dateLabel.trim())}*`,
+    `⏰ *${timeRange}*`,
   ];
+  if (employeeName?.trim()) details.push(`👩 Me atiende ${employeeName.trim()}`);
+  details.push(`💰 Total: ${formatCurrency(price)}`);
+  if (clientPhone?.trim()) details.push(`📱 Mi celu: ${clientPhone.trim()}`);
 
-  if (clientPhone?.trim()) lines.push(`Teléfono: ${clientPhone.trim()}`);
+  const deposit = formatCurrency(depositAmount);
+  const alias = depositAlias.trim();
+  const closing = depositAmount > 0
+    ? [
+      alias
+        ? `Para confirmarlo te transfiero la seña de *${deposit}* al alias *${alias}* y te mando el comprobante por acá 🧾`
+        : `Para confirmarlo, ¿me pasás el alias para transferirte la seña de *${deposit}*? 🧾`,
+      '',
+      '¡Gracias! 🌸',
+    ]
+    : ['¿Me lo confirmás? ¡Gracias! 🌸'];
 
-  lines.push(`Servicio: ${serviceName}`);
-  if (employeeName?.trim()) lines.push(`Atiende: ${employeeName.trim()}`);
-  lines.push(
-    `Fecha: ${dateLabel}`,
-    `Horario: ${startTime} hs`,
-    `Duración: ${formatDuration(durationMinutes)}`,
-    `Total: ${formatCurrency(price)}`,
-  );
-
-  if (depositAmount > 0) lines.push(`Seña sugerida: ${formatCurrency(depositAmount)}`);
-
-  return lines.join('\n');
+  return [
+    '¡Hola, MiniMilagros! 💖',
+    `Soy *${clientName.trim()}* y acabo de reservar mi turno por la web:`,
+    '',
+    ...details,
+    '',
+    ...closing,
+  ].join('\n');
 };
 
 /** Teléfono de la clienta: entre 10 y 15 números (con código de área). */
@@ -116,7 +136,10 @@ export type ClientMessageInput = {
   depositAlias?: string;
 };
 
-/** Mensaje prearmado para escribirle a la clienta desde el panel. */
+/**
+ * Mensaje prearmado para escribirle a la clienta desde el panel. Habla quien escribe desde el
+ * estudio ("te escribo") y los datos del turno van uno por renglón, igual que en la reserva.
+ */
 export const buildClientMessage = ({
   clientFirstName,
   serviceName,
@@ -126,20 +149,40 @@ export const buildClientMessage = ({
   depositAmount = 0,
   depositAlias = '',
 }: ClientMessageInput) => {
-  const greeting = `¡Hola ${clientFirstName.trim()}! Te escribimos de MiniMilagros`;
-  const turn = `tu turno de ${serviceName} el ${dateLabel} a las ${startTime} hs`;
+  const name = clientFirstName.trim();
+  const greeting = `¡Hola${name ? `, ${name}` : ''}! 💖 Te escribo de MiniMilagros`;
+  const service = serviceName.trim();
+  const date = dateLabel.trim();
 
-  if (status === 'pending') {
-    const lines = [`${greeting} por ${turn}.`];
-    if (depositAmount > 0) {
-      lines.push(`Para confirmarlo te pedimos una seña de ${formatCurrency(depositAmount)}${depositAlias.trim() ? ` al alias ${depositAlias.trim()}` : ''}.`);
-    } else {
-      lines.push('¿Nos confirmás que venís?');
-    }
-    return lines.join('\n');
+  if (status === 'cancelled') {
+    return [
+      `${greeting} por tu turno de *${service}* del *${date}* a las *${startTime} hs*, que quedó cancelado.`,
+      '',
+      '¿Querés que te busque otro día y horario? 📅',
+    ].join('\n');
   }
 
-  if (status === 'confirmed') return `${greeting} para recordarte ${turn}. ¡Te esperamos!`;
+  const details = [
+    `✨ *${service}*`,
+    `📅 *${capitalize(date)}*`,
+    `⏰ *${startTime} hs*`,
+  ];
 
-  return `${greeting} por ${turn}.`;
+  if (status === 'confirmed') {
+    return [`${greeting} para recordarte tu turno:`, '', ...details, '', '¡Te esperamos! 🌸'].join('\n');
+  }
+
+  const deposit = formatCurrency(depositAmount);
+  const alias = depositAlias.trim();
+  const closing = depositAmount > 0
+    ? [
+      alias
+        ? `Para dejarlo confirmado, ¿me transferís la seña de *${deposit}* al alias *${alias}*? Después mandame el comprobante por acá 🧾`
+        : `Para dejarlo confirmado te pido una seña de *${deposit}*. Ahora te paso los datos para transferir 🧾`,
+      '',
+      '¡Gracias! 🌸',
+    ]
+    : ['¿Me confirmás que venís? 🌸'];
+
+  return [`${greeting} por tu turno:`, '', ...details, '', ...closing].join('\n');
 };

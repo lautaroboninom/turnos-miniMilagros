@@ -321,6 +321,7 @@ export default function Booking() {
         durationMinutes: bookableService.durationMinutes,
         price: bookableService.price,
         depositAmount: settings.depositAmount,
+        depositAlias: settings.depositAlias ?? '',
       });
       const reservation: ReservationSummary = {
         clientFirstName,

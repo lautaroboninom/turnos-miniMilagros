@@ -21,6 +21,9 @@ const reservation = {
   depositAmount: 2000,
 };
 
+/** Pasa los espacios especiales del formato de moneda a espacios comunes, sin tocar los saltos de línea. */
+const plain = (text: string) => text.replace(/[^\S\n]/g, ' ');
+
 describe('teléfono', () => {
   it('deja solo números y valida el largo', () => {
     expect(normalizeWhatsAppPhone('+54 9 (11) 3924-4063')).toBe('5491139244063');
@@ -31,21 +34,40 @@ describe('teléfono', () => {
 });
 
 describe('buildReservationMessage', () => {
-  it('incluye los datos de la reserva', () => {
-    const message = buildReservationMessage(reservation).replace(/\s/g, ' ');
+  it('habla en primera persona y pone cada dato en su renglón', () => {
+    const message = buildReservationMessage({ ...reservation, clientPhone: '11 2345 6789', depositAlias: 'mini.milagros' });
 
-    expect(message).toContain('Cliente: Ana Pérez');
-    expect(message).toContain('Servicio: Kapping');
-    expect(message).toContain('Atiende: Milagros');
-    expect(message).toContain('Fecha: martes 8 de diciembre');
-    expect(message).toContain('Horario: 10:00 hs');
-    expect(message).toContain('Duración: 1 h');
-    expect(message).toContain('Total: $ 7.000');
-    expect(message).toContain('Seña sugerida: $ 2.000');
+    expect(plain(message).split('\n')).toEqual([
+      '¡Hola, MiniMilagros! 💖',
+      'Soy *Ana Pérez* y acabo de reservar mi turno por la web:',
+      '',
+      '✨ *Kapping*',
+      '📅 *Martes 8 de diciembre*',
+      '⏰ *10:00 a 11:00 hs*',
+      '👩 Me atiende Milagros',
+      '💰 Total: $ 7.000',
+      '📱 Mi celu: 11 2345 6789',
+      '',
+      'Para confirmarlo te transfiero la seña de *$ 2.000* al alias *mini.milagros* y te mando el comprobante por acá 🧾',
+      '',
+      '¡Gracias! 🌸',
+    ]);
   });
 
-  it('no menciona la seña si es 0', () => {
-    expect(buildReservationMessage({ ...reservation, depositAmount: 0 })).not.toContain('Seña');
+  it('pide el alias si no está configurado', () => {
+    expect(plain(buildReservationMessage(reservation))).toContain('¿me pasás el alias para transferirte la seña de *$ 2.000*? 🧾');
+  });
+
+  it('sin seña pide que le confirmen el turno', () => {
+    const message = buildReservationMessage({ ...reservation, depositAmount: 0 });
+    expect(message).not.toContain('seña');
+    expect(message).toContain('¿Me lo confirmás? ¡Gracias! 🌸');
+  });
+
+  it('omite los renglones opcionales que no tiene', () => {
+    const message = buildReservationMessage({ ...reservation, employeeName: ' ', clientPhone: '' });
+    expect(message).not.toContain('Me atiende');
+    expect(message).not.toContain('Mi celu');
   });
 });
 
@@ -62,6 +84,15 @@ describe('links', () => {
     expect(path.startsWith('/redirigir-whatsapp?')).toBe(true);
     expect(params.get('phone')).toBe('5491112345678');
     expect(params.get('text')).toBe('Hola\nchau');
+  });
+
+  it('conserva emojis, negritas y saltos de línea en los links', () => {
+    const text = buildReservationMessage(reservation);
+    const redirectParams = new URLSearchParams(buildWhatsAppRedirectPath('5491112345678', text).split('?')[1]);
+    const webUrl = new URL(buildWhatsAppWebUrl('5491112345678', text));
+
+    expect(redirectParams.get('text')).toBe(text);
+    expect(webUrl.searchParams.get('text')).toBe(text);
   });
 });
 
@@ -91,12 +122,41 @@ describe('buildClientMessage', () => {
   };
 
   it('pide la seña si el turno está pendiente', () => {
-    const message = buildClientMessage({ ...base, status: 'pending', depositAmount: 2000, depositAlias: 'mini.milagros' }).replace(/\s/g, ' ');
-    expect(message).toContain('¡Hola Ana!');
-    expect(message).toContain('seña de $ 2.000 al alias mini.milagros');
+    const message = buildClientMessage({ ...base, status: 'pending', depositAmount: 2000, depositAlias: 'mini.milagros' });
+
+    expect(plain(message).split('\n')).toEqual([
+      '¡Hola, Ana! 💖 Te escribo de MiniMilagros por tu turno:',
+      '',
+      '✨ *Kapping*',
+      '📅 *Martes 8 de diciembre*',
+      '⏰ *10:00 hs*',
+      '',
+      'Para dejarlo confirmado, ¿me transferís la seña de *$ 2.000* al alias *mini.milagros*? Después mandame el comprobante por acá 🧾',
+      '',
+      '¡Gracias! 🌸',
+    ]);
+  });
+
+  it('avisa que pasa los datos si no hay alias', () => {
+    expect(plain(buildClientMessage({ ...base, status: 'pending', depositAmount: 2000 }))).toContain('te pido una seña de *$ 2.000*. Ahora te paso los datos para transferir 🧾');
+  });
+
+  it('pregunta si viene cuando no hay seña', () => {
+    expect(buildClientMessage({ ...base, status: 'pending' })).toContain('¿Me confirmás que venís? 🌸');
   });
 
   it('recuerda el turno si está confirmado', () => {
-    expect(buildClientMessage({ ...base, status: 'confirmed' })).toContain('para recordarte tu turno de Kapping el martes 8 de diciembre a las 10:00 hs');
+    const message = buildClientMessage({ ...base, status: 'confirmed' });
+
+    expect(message).toContain('Te escribo de MiniMilagros para recordarte tu turno:');
+    expect(message).toContain('⏰ *10:00 hs*');
+    expect(message.endsWith('¡Te esperamos! 🌸')).toBe(true);
+  });
+
+  it('ofrece otro horario si el turno se canceló', () => {
+    const message = buildClientMessage({ ...base, status: 'cancelled' });
+
+    expect(message).toContain('por tu turno de *Kapping* del *martes 8 de diciembre* a las *10:00 hs*, que quedó cancelado.');
+    expect(message).toContain('¿Querés que te busque otro día y horario? 📅');
   });
 });
