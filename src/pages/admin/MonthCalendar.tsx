@@ -39,7 +39,7 @@ type MonthCalendarProps = {
   renderDayDetail: (dateKey: string, headingId: string) => ReactNode;
 };
 
-/** Grilla del mes, de lunes a domingo, con despliegue inline de turnos debajo del renglón elegido. */
+/** Grilla del mes, de lunes a domingo, con resumen desplegable debajo del renglón elegido. */
 export default function MonthCalendar({
   selectedDate,
   expandedDate,
@@ -141,7 +141,7 @@ export default function MonthCalendar({
                       'flex min-h-[5.5rem] min-w-0 flex-col gap-0.5 p-0.5 text-left transition-colors sm:min-h-28 sm:p-1.5',
                       'hover:bg-surface-container-highest focus-visible:relative focus-visible:z-10 focus-visible:-outline-offset-2',
                       isExpanded
-                        ? 'bg-primary-container/35 ring-2 ring-inset ring-primary'
+                        ? 'bg-primary-container/25 ring-1 ring-inset ring-primary/60'
                         : isClosed
                           ? 'bg-surface-container-lowest'
                           : 'bg-white',
@@ -195,17 +195,17 @@ export default function MonthCalendar({
                 id={DETAIL_PANEL_ID}
                 ref={detailRef}
                 aria-labelledby={DETAIL_HEADING_ID}
-                className="relative z-10 border-t-2 border-primary/45 bg-surface-container-lowest shadow-[inset_0_-1px_0_var(--color-primary-dim)]"
+                className="relative z-10 border-t border-primary-dim bg-surface-container-lowest"
               >
                 <div aria-hidden="true" className="pointer-events-none grid grid-cols-7">
                   <span
                     style={{ gridColumnStart: expandedColumnIndex + 1 }}
                     className="flex justify-center"
                   >
-                    <span className="-mt-[7px] size-3 rotate-45 border-l-2 border-t-2 border-primary/45 bg-surface-container-lowest" />
+                    <span className="-mt-[5px] size-2 rotate-45 border-l border-t border-primary-dim bg-surface-container-lowest" />
                   </span>
                 </div>
-                <div key={expandedDate} className="animate-day-expand px-3 pb-4 pt-2 sm:px-4 sm:pb-5 sm:pt-2.5">
+                <div key={expandedDate} className="animate-day-expand px-2.5 pb-2.5 pt-1 sm:px-3.5 sm:pb-3">
                   {renderDayDetail(expandedDate, DETAIL_HEADING_ID)}
                 </div>
               </section>

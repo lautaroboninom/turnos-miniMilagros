@@ -8,8 +8,12 @@ import {
   ChevronRight,
   Clock,
   List,
+  LoaderCircle,
   MessageCircle,
+  Pencil,
   Plus,
+  RotateCcw,
+  StickyNote,
   X,
 } from 'lucide-react';
 import {
@@ -23,6 +27,7 @@ import {
   Input,
   Notice,
   Select,
+  Skeleton,
   useConfirm,
   useToast,
 } from '../../components/ui';
@@ -41,7 +46,7 @@ import {
   shiftDateKey,
   shiftDateKeyByMonths,
 } from '../../lib/dates';
-import { getEmployeeIdWithFallback } from '../../lib/employees';
+import { getEmployeeIdWithFallback, resolveEmployeeName } from '../../lib/employees';
 import { capitalize, formatCurrency } from '../../lib/format';
 import { cn } from '../../lib/utils';
 import { buildClientMessage, buildWhatsAppWebUrl } from '../../lib/whatsapp';
@@ -62,6 +67,12 @@ const VIEW_OPTIONS = [
   { id: 'day', label: 'Día', icon: List },
   { id: 'month', label: 'Mes', icon: CalendarDays },
 ] as const satisfies readonly { id: CalendarView; label: string; icon: typeof List }[];
+
+const COMPACT_TIME_CLASSES: Record<Appointment['status'], string> = {
+  pending: 'bg-pending-container text-pending',
+  confirmed: 'bg-confirmed-container text-confirmed',
+  cancelled: 'bg-cancelled-container text-cancelled line-through',
+};
 
 /** La vista elegida con el selector se recuerda en este dispositivo. */
 const VIEW_STORAGE_KEY = 'minimilagros:turnos-vista';
@@ -251,7 +262,7 @@ export default function AppointmentsTab({ data, settings }: AppointmentsTabProps
     setActionError('');
   };
 
-  /** Despliega u oculta los turnos de ese día debajo de su renglón en la vista mensual. */
+  /** Despliega u oculta el resumen de turnos de ese día debajo de su renglón. */
   const toggleMonthDay = (dateKey: string) => {
     setActionError('');
     if (activeExpandedDate === dateKey) {
@@ -373,56 +384,163 @@ export default function AppointmentsTab({ data, settings }: AppointmentsTabProps
 
   const renderMonthDayDetail = (dateKey: string, headingId: string) => {
     const isDetailToday = dateKey === todayKey;
+    const showEmployee = hasManyEmployees && activeFilter === ALL_EMPLOYEES;
+    const compactSummary = !appointmentsLoaded
+      ? 'Cargando…'
+      : detailStats.active === 0
+        ? 'Sin turnos'
+        : `${pluralize(detailStats.active, 'turno', 'turnos')}${
+          detailStats.pending > 0 ? ` · ${detailStats.pending} pend.` : ''
+        }`;
 
     return (
       <div>
-        <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
-          <div className="min-w-0">
-            <h3 id={headingId} className="font-serif text-base leading-snug text-primary sm:text-lg">
-              {isDetailToday ? `Hoy, ${formatDateKeyLong(dateKey)}` : capitalize(formatDateKeyLong(dateKey))}
-            </h3>
-            <p className="text-xs text-on-surface-variant">
-              {appointmentsLoaded ? detailSummary : 'Cargando turnos…'}
-            </p>
-          </div>
-          <div className="flex shrink-0 items-center gap-1.5">
-            <Button size="sm" icon={<Plus />} onClick={() => editor.open({ appointment: null, date: dateKey })}>
-              Nuevo turno
-            </Button>
-            <IconButton
-              size="sm"
-              label="Cerrar detalle del día"
-              icon={<X />}
-              onClick={closeMonthDay}
-            />
-          </div>
+        <div className="flex items-center gap-2">
+          <h3 id={headingId} className="min-w-0 flex-1 truncate font-sans text-xs font-semibold text-primary sm:text-[13px]">
+            {isDetailToday ? `Hoy, ${formatDateKeyLong(dateKey)}` : capitalize(formatDateKeyLong(dateKey))}
+            <span className="font-normal text-on-surface-variant"> · {compactSummary}</span>
+          </h3>
+          <button
+            type="button"
+            onClick={() => editor.open({ appointment: null, date: dateKey })}
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-outline-variant bg-white px-2 text-xs font-medium text-on-surface transition-colors hover:border-primary-dim hover:text-primary"
+          >
+            <Plus aria-hidden="true" className="size-3.5" />
+            Agendar
+          </button>
+          <button
+            type="button"
+            onClick={closeMonthDay}
+            aria-label="Cerrar detalle del día"
+            title="Cerrar"
+            className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-on-surface-variant transition-colors hover:bg-surface-container-highest hover:text-on-surface"
+          >
+            <X aria-hidden="true" className="size-4" />
+          </button>
         </div>
 
-        {actionError && <Notice tone="error" className="mb-3">{actionError}</Notice>}
+        {actionError && <Notice tone="error" className="mt-2">{actionError}</Notice>}
 
         {!appointmentsLoaded ? (
-          <ListSkeleton rows={2} />
-        ) : detailAppointments.length === 0 ? (
-          <div className="rounded-card border border-dashed border-outline bg-white/80 px-4 py-6 text-center">
-            <p className="font-serif text-base text-primary">No hay turnos para este día</p>
-            <p className="mt-0.5 text-xs text-on-surface-variant">
-              {isDetailToday
-                ? 'Las reservas nuevas aparecen acá al instante, o podés cargar un turno.'
-                : 'Podés cargar un turno para esta fecha con el botón de arriba.'}
-            </p>
-          </div>
-        ) : (
-          <DayAppointmentList
-            appointments={detailAppointments}
-            employees={employees}
-            contacts={contacts}
-            updating={updating}
-            onChangeStatus={(appointment, status) => void changeStatus(appointment, status)}
-            onEdit={(appointment) => editor.open({ appointment, date: appointment.date })}
-            renderWhatsAppLink={(appointment) => renderWhatsAppLink(appointment, false)}
-            className="space-y-2.5"
-          />
-        )}
+          <Skeleton className="mt-2 h-8 w-full rounded-md" />
+        ) : detailAppointments.length > 0 ? (
+          <ul className="mt-2 divide-y divide-outline-variant/80 overflow-hidden rounded-[0.625rem] border border-outline-variant bg-white">
+            {detailAppointments.map((appointment) => {
+              const updatingStatus = updating?.id === appointment.id ? updating.status : null;
+              const isCancelled = appointment.status === 'cancelled';
+              const clientName = `${appointment.clientFirstName} ${appointment.clientLastName}`.trim();
+              const notes = contacts[appointment.id]?.notes;
+              const whatsappUrl = buildClientWhatsAppUrl(appointment, contacts[appointment.id]);
+
+              return (
+                <li key={appointment.id} className="flex items-center gap-2 px-2.5 py-1.5">
+                  <span
+                    className={cn(
+                      'w-11 shrink-0 rounded px-1 py-0.5 text-center text-[11px] font-semibold tabular-nums',
+                      COMPACT_TIME_CLASSES[appointment.status],
+                    )}
+                  >
+                    {appointment.startTime}
+                  </span>
+
+                  <button
+                    type="button"
+                    onClick={() => editor.open({ appointment, date: appointment.date })}
+                    title={notes ? `Notas: ${notes}` : 'Ver o editar turno'}
+                    className="min-w-0 flex-1 truncate rounded py-0.5 text-left text-xs transition-colors hover:text-primary sm:text-[13px]"
+                  >
+                    <span className={cn('font-medium text-on-surface', isCancelled && 'text-on-surface-variant line-through')}>
+                      {clientName}
+                    </span>
+                    <span className="text-on-surface-variant"> · {appointment.serviceName}</span>
+                    {showEmployee && (
+                      <span className="text-on-surface-variant/80"> · {resolveEmployeeName(employees, appointment)}</span>
+                    )}
+                    {notes && (
+                      <StickyNote
+                        aria-label="Tiene notas"
+                        className="ml-1 inline size-3 -translate-y-px text-on-surface-variant/70"
+                      />
+                    )}
+                  </button>
+
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    {appointment.status === 'pending' && (
+                      <button
+                        type="button"
+                        disabled={updating !== null}
+                        onClick={() => void changeStatus(appointment, 'confirmed')}
+                        aria-label={`Confirmar el turno de ${clientName} (${appointment.startTime})`}
+                        className="mr-0.5 inline-flex h-6 items-center gap-1 rounded-md bg-primary px-2 text-[11px] font-medium text-on-primary transition-colors hover:bg-primary/90 disabled:pointer-events-none disabled:opacity-50"
+                      >
+                        {updatingStatus === 'confirmed' ? (
+                          <LoaderCircle aria-hidden="true" className="size-3 animate-spin" />
+                        ) : (
+                          'Confirmar'
+                        )}
+                      </button>
+                    )}
+
+                    {whatsappUrl && (
+                      <a
+                        href={whatsappUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        aria-label={`WhatsApp a ${clientName} (${appointment.startTime})`}
+                        title="Escribirle por WhatsApp"
+                        className="inline-flex size-7 items-center justify-center rounded-md text-on-surface-variant transition-colors hover:bg-surface-container-highest hover:text-on-surface"
+                      >
+                        <MessageCircle aria-hidden="true" className="size-3.5" />
+                      </a>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => editor.open({ appointment, date: appointment.date })}
+                      aria-label={`Editar el turno de ${clientName} (${appointment.startTime})`}
+                      title="Editar turno"
+                      className="inline-flex size-7 items-center justify-center rounded-md text-on-surface-variant transition-colors hover:bg-surface-container-highest hover:text-on-surface"
+                    >
+                      <Pencil aria-hidden="true" className="size-3.5" />
+                    </button>
+
+                    {isCancelled ? (
+                      <button
+                        type="button"
+                        disabled={updating !== null}
+                        onClick={() => void changeStatus(appointment, 'confirmed')}
+                        aria-label={`Reactivar el turno de ${clientName} (${appointment.startTime})`}
+                        title="Reactivar turno"
+                        className="inline-flex size-7 items-center justify-center rounded-md text-on-surface-variant transition-colors hover:bg-surface-container-highest hover:text-on-surface disabled:pointer-events-none disabled:opacity-50"
+                      >
+                        {updatingStatus === 'confirmed' ? (
+                          <LoaderCircle aria-hidden="true" className="size-3.5 animate-spin" />
+                        ) : (
+                          <RotateCcw aria-hidden="true" className="size-3.5" />
+                        )}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={updating !== null}
+                        onClick={() => void changeStatus(appointment, 'cancelled')}
+                        aria-label={`Cancelar el turno de ${clientName} (${appointment.startTime})`}
+                        title="Cancelar turno"
+                        className="inline-flex size-7 items-center justify-center rounded-md text-on-surface-variant transition-colors hover:bg-error-container hover:text-error disabled:pointer-events-none disabled:opacity-50"
+                      >
+                        {updatingStatus === 'cancelled' ? (
+                          <LoaderCircle aria-hidden="true" className="size-3.5 animate-spin" />
+                        ) : (
+                          <X aria-hidden="true" className="size-3.5" />
+                        )}
+                      </button>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        ) : null}
       </div>
     );
   };
