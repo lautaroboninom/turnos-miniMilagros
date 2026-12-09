@@ -5,6 +5,7 @@ import {
   formatDateLong,
   formatMonthLong,
   getMonthGridDateKeys,
+  getMonthGridWeeks,
   isValidDateKey,
   shiftDateKey,
   shiftDateKeyByMonths,
@@ -109,6 +110,12 @@ describe('fechas', () => {
 
     // Agosto 2027 necesita seis semanas.
     expect(getMonthGridDateKeys('2027-08-01')).toHaveLength(42);
+
+    // Las semanas se parten en renglones de 7 días (lunes a domingo).
+    const decemberWeeks = getMonthGridWeeks('2026-12-08');
+    expect(decemberWeeks).toHaveLength(5);
+    expect(decemberWeeks.every((week) => week.length === 7)).toBe(true);
+    expect(decemberWeeks[1]).toContain('2026-12-08');
   });
 });
 

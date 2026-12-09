@@ -1,7 +1,7 @@
-import { useMemo } from 'react';
+import { Fragment, useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { format } from 'date-fns';
 import { isBusinessDay } from '../../lib/availability';
-import { formatDateKeyLong, getMonthGridDateKeys, getMonthPrefix, parseDateKey } from '../../lib/dates';
+import { formatDateKeyLong, getMonthGridWeeks, getMonthPrefix, parseDateKey } from '../../lib/dates';
 import { capitalize, formatTimeCompact } from '../../lib/format';
 import { cn } from '../../lib/utils';
 import type { Appointment } from '../../types';
@@ -11,6 +11,9 @@ const WEEKDAY_LABELS = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
 
 /** Turnos que se ven en cada día; si hay más, el último lugar dice "+N". */
 const MAX_ENTRIES_PER_DAY = 4;
+
+const DETAIL_PANEL_ID = 'mes-detalle-dia';
+const DETAIL_HEADING_ID = 'mes-detalle-dia-titulo';
 
 type ActiveStatus = Exclude<Appointment['status'], 'cancelled'>;
 
@@ -24,19 +27,31 @@ const byTimeAndName = (a: Appointment, b: Appointment) => (
 );
 
 type MonthCalendarProps = {
-  /** Día elegido: define el mes que se muestra y queda marcado en la grilla. */
+  /** Define el mes que se muestra en la grilla. */
   selectedDate: string;
+  /** Día cuyo detalle está desplegado debajo de su renglón, o `null` si está cerrado. */
+  expandedDate: string | null;
   todayKey: string;
-  /** Turnos ya filtrados por empleada. Los cancelados no se muestran (liberan el horario). */
+  /** Turnos ya filtrados por empleada. Los cancelados no se muestran en las celdas (liberan el horario). */
   appointments: Appointment[];
   loaded: boolean;
-  onOpenDay: (dateKey: string) => void;
+  onToggleDay: (dateKey: string) => void;
+  renderDayDetail: (dateKey: string, headingId: string) => ReactNode;
 };
 
-/** Grilla del mes, de lunes a domingo, con el nombre y la hora de cada turno. */
-export default function MonthCalendar({ selectedDate, todayKey, appointments, loaded, onOpenDay }: MonthCalendarProps) {
+/** Grilla del mes, de lunes a domingo, con despliegue inline de turnos debajo del renglón elegido. */
+export default function MonthCalendar({
+  selectedDate,
+  expandedDate,
+  todayKey,
+  appointments,
+  loaded,
+  onToggleDay,
+  renderDayDetail,
+}: MonthCalendarProps) {
+  const detailRef = useRef<HTMLElement>(null);
   const monthPrefix = getMonthPrefix(selectedDate);
-  const dateKeys = useMemo(() => getMonthGridDateKeys(`${monthPrefix}-01`), [monthPrefix]);
+  const weeks = useMemo(() => getMonthGridWeeks(`${monthPrefix}-01`), [monthPrefix]);
 
   const appointmentsByDate = useMemo(() => {
     const grouped = new Map<string, Appointment[]>();
@@ -49,6 +64,11 @@ export default function MonthCalendar({ selectedDate, todayKey, appointments, lo
     grouped.forEach((dayAppointments) => dayAppointments.sort(byTimeAndName));
     return grouped;
   }, [appointments, monthPrefix]);
+
+  useEffect(() => {
+    if (!expandedDate) return;
+    detailRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }, [expandedDate]);
 
   return (
     <div>
@@ -66,92 +86,133 @@ export default function MonthCalendar({ selectedDate, todayKey, appointments, lo
         ))}
       </div>
 
-      <div className="grid grid-cols-7 gap-px border-t border-outline-variant bg-outline-variant">
-        {dateKeys.map((dateKey) => {
-          const date = parseDateKey(dateKey);
-          const dayNumber = format(date, 'd');
+      {weeks.map((week) => {
+        const expandedColumnIndex = expandedDate && getMonthPrefix(expandedDate) === monthPrefix
+          ? week.indexOf(expandedDate)
+          : -1;
+        const isWeekExpanded = expandedColumnIndex !== -1 && expandedDate !== null;
 
-          if (getMonthPrefix(dateKey) !== monthPrefix) {
-            return (
-              <div
-                key={dateKey}
-                aria-hidden="true"
-                className="min-h-[5.5rem] bg-surface-container-lowest p-1 text-right text-xs text-on-surface-variant/35 sm:min-h-28 sm:p-1.5"
-              >
-                <span className="inline-flex size-6 items-center justify-center">{dayNumber}</span>
-              </div>
-            );
-          }
+        return (
+          <Fragment key={week[0]}>
+            <div className="grid grid-cols-7 gap-px border-t border-outline-variant bg-outline-variant">
+              {week.map((dateKey) => {
+                const date = parseDateKey(dateKey);
+                const dayNumber = format(date, 'd');
 
-          const dayAppointments = loaded ? appointmentsByDate.get(dateKey) ?? [] : [];
-          const pendingCount = dayAppointments.filter((appointment) => appointment.status === 'pending').length;
-          const overflow = dayAppointments.length > MAX_ENTRIES_PER_DAY;
-          const shownAppointments = overflow
-            ? dayAppointments.slice(0, MAX_ENTRIES_PER_DAY - 1)
-            : dayAppointments;
-          const isToday = dateKey === todayKey;
-          const isSelected = dateKey === selectedDate;
-          const isClosed = !isBusinessDay(date);
-          const countLabel = !loaded
-            ? ''
-            : `: ${dayAppointments.length > 0 ? pluralize(dayAppointments.length, 'turno', 'turnos') : 'sin turnos'}${
-              pendingCount > 0 ? `, ${pluralize(pendingCount, 'pendiente', 'pendientes')}` : ''
-            }`;
-
-          return (
-            <button
-              key={dateKey}
-              type="button"
-              onClick={() => onOpenDay(dateKey)}
-              aria-current={isToday ? 'date' : undefined}
-              aria-label={`${capitalize(formatDateKeyLong(dateKey))}${isToday ? ' (hoy)' : ''}${countLabel}. Ver el día`}
-              className={cn(
-                'flex min-h-[5.5rem] min-w-0 flex-col gap-0.5 p-0.5 text-left transition-colors sm:min-h-28 sm:p-1.5',
-                'hover:bg-surface-container-highest focus-visible:relative focus-visible:z-10 focus-visible:-outline-offset-2',
-                isClosed ? 'bg-surface-container-lowest' : 'bg-white',
-                isSelected && 'ring-2 ring-inset ring-primary-dim',
-              )}
-            >
-              <span className="flex justify-end">
-                <span
-                  className={cn(
-                    'inline-flex size-6 items-center justify-center rounded-full text-xs font-semibold',
-                    isToday
-                      ? 'bg-primary text-on-primary'
-                      : isClosed
-                        ? 'text-on-surface-variant/60'
-                        : 'text-on-surface',
-                  )}
-                >
-                  {dayNumber}
-                </span>
-              </span>
-
-              {dayAppointments.length > 0 && (
-                <span aria-hidden="true" className="flex min-w-0 flex-col gap-0.5">
-                  {shownAppointments.map((appointment) => (
-                    <span
-                      key={appointment.id}
-                      className={cn(
-                        'hyphens-auto rounded-[0.3rem] px-0.5 text-[11px] leading-tight sm:px-1 sm:text-xs',
-                        ENTRY_CLASSES[appointment.status as ActiveStatus],
-                      )}
+                if (getMonthPrefix(dateKey) !== monthPrefix) {
+                  return (
+                    <div
+                      key={dateKey}
+                      aria-hidden="true"
+                      className="min-h-[5.5rem] bg-surface-container-lowest p-1 text-right text-xs text-on-surface-variant/35 sm:min-h-28 sm:p-1.5"
                     >
-                      {appointment.clientFirstName.trim() || 'Sin nombre'}{' '}
-                      <span className="whitespace-nowrap font-semibold">{formatTimeCompact(appointment.startTime)}</span>
+                      <span className="inline-flex size-6 items-center justify-center">{dayNumber}</span>
+                    </div>
+                  );
+                }
+
+                const dayAppointments = loaded ? appointmentsByDate.get(dateKey) ?? [] : [];
+                const pendingCount = dayAppointments.filter((appointment) => appointment.status === 'pending').length;
+                const overflow = dayAppointments.length > MAX_ENTRIES_PER_DAY;
+                const shownAppointments = overflow
+                  ? dayAppointments.slice(0, MAX_ENTRIES_PER_DAY - 1)
+                  : dayAppointments;
+                const isToday = dateKey === todayKey;
+                const isExpanded = dateKey === expandedDate;
+                const isClosed = !isBusinessDay(date);
+                const countLabel = !loaded
+                  ? ''
+                  : `: ${dayAppointments.length > 0 ? pluralize(dayAppointments.length, 'turno', 'turnos') : 'sin turnos'}${
+                    pendingCount > 0 ? `, ${pluralize(pendingCount, 'pendiente', 'pendientes')}` : ''
+                  }`;
+
+                return (
+                  <button
+                    key={dateKey}
+                    type="button"
+                    onClick={() => onToggleDay(dateKey)}
+                    aria-expanded={isExpanded}
+                    aria-controls={isExpanded ? DETAIL_PANEL_ID : undefined}
+                    aria-current={isToday ? 'date' : undefined}
+                    aria-label={`${capitalize(formatDateKeyLong(dateKey))}${isToday ? ' (hoy)' : ''}${countLabel}. ${
+                      isExpanded ? 'Ocultar turnos del día' : 'Ver turnos del día'
+                    }`}
+                    className={cn(
+                      'flex min-h-[5.5rem] min-w-0 flex-col gap-0.5 p-0.5 text-left transition-colors sm:min-h-28 sm:p-1.5',
+                      'hover:bg-surface-container-highest focus-visible:relative focus-visible:z-10 focus-visible:-outline-offset-2',
+                      isExpanded
+                        ? 'bg-primary-container/35 ring-2 ring-inset ring-primary'
+                        : isClosed
+                          ? 'bg-surface-container-lowest'
+                          : 'bg-white',
+                    )}
+                  >
+                    <span className="flex justify-end">
+                      <span
+                        className={cn(
+                          'inline-flex size-6 items-center justify-center rounded-full text-xs font-semibold',
+                          isToday
+                            ? 'bg-primary text-on-primary'
+                            : isExpanded
+                              ? 'text-primary'
+                              : isClosed
+                                ? 'text-on-surface-variant/60'
+                                : 'text-on-surface',
+                        )}
+                      >
+                        {dayNumber}
+                      </span>
                     </span>
-                  ))}
-                  {overflow && (
-                    <span className="px-0.5 text-[11px] font-semibold leading-tight text-on-surface-variant sm:px-1 sm:text-xs">
-                      +{dayAppointments.length - shownAppointments.length} más
-                    </span>
-                  )}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
+
+                    {dayAppointments.length > 0 && (
+                      <span aria-hidden="true" className="flex min-w-0 flex-col gap-0.5">
+                        {shownAppointments.map((appointment) => (
+                          <span
+                            key={appointment.id}
+                            className={cn(
+                              'hyphens-auto rounded-[0.3rem] px-0.5 text-[11px] leading-tight sm:px-1 sm:text-xs',
+                              ENTRY_CLASSES[appointment.status as ActiveStatus],
+                            )}
+                          >
+                            {appointment.clientFirstName.trim() || 'Sin nombre'}{' '}
+                            <span className="whitespace-nowrap font-semibold">{formatTimeCompact(appointment.startTime)}</span>
+                          </span>
+                        ))}
+                        {overflow && (
+                          <span className="px-0.5 text-[11px] font-semibold leading-tight text-on-surface-variant sm:px-1 sm:text-xs">
+                            +{dayAppointments.length - shownAppointments.length} más
+                          </span>
+                        )}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {isWeekExpanded && (
+              <section
+                id={DETAIL_PANEL_ID}
+                ref={detailRef}
+                aria-labelledby={DETAIL_HEADING_ID}
+                className="relative z-10 border-t-2 border-primary/45 bg-surface-container-lowest shadow-[inset_0_-1px_0_var(--color-primary-dim)]"
+              >
+                <div aria-hidden="true" className="pointer-events-none grid grid-cols-7">
+                  <span
+                    style={{ gridColumnStart: expandedColumnIndex + 1 }}
+                    className="flex justify-center"
+                  >
+                    <span className="-mt-[7px] size-3 rotate-45 border-l-2 border-t-2 border-primary/45 bg-surface-container-lowest" />
+                  </span>
+                </div>
+                <div key={expandedDate} className="animate-day-expand px-3 pb-4 pt-2 sm:px-4 sm:pb-5 sm:pt-2.5">
+                  {renderDayDetail(expandedDate, DETAIL_HEADING_ID)}
+                </div>
+              </section>
+            )}
+          </Fragment>
+        );
+      })}
     </div>
   );
 }

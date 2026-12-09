@@ -4,16 +4,12 @@ import { es } from 'date-fns/locale';
 import { doc, updateDoc } from 'firebase/firestore';
 import {
   CalendarDays,
-  Check,
   ChevronLeft,
   ChevronRight,
   Clock,
   List,
   MessageCircle,
-  Pencil,
   Plus,
-  RotateCcw,
-  StickyNote,
   X,
 } from 'lucide-react';
 import {
@@ -45,13 +41,14 @@ import {
   shiftDateKey,
   shiftDateKeyByMonths,
 } from '../../lib/dates';
-import { getEmployeeIdWithFallback, resolveEmployeeName } from '../../lib/employees';
-import { capitalize, formatCurrency, formatDuration } from '../../lib/format';
+import { getEmployeeIdWithFallback } from '../../lib/employees';
+import { capitalize, formatCurrency } from '../../lib/format';
 import { cn } from '../../lib/utils';
 import { buildClientMessage, buildWhatsAppWebUrl } from '../../lib/whatsapp';
 import type { Appointment, StudioSettings } from '../../types';
 import AppointmentEditor, { type AppointmentSavedResult } from './AppointmentEditor';
-import { APPOINTMENT_STATUS_LABELS, APPOINTMENT_STATUS_TONES, pluralize } from './constants';
+import { pluralize } from './constants';
+import DayAppointmentList from './DayAppointmentList';
 import MonthCalendar from './MonthCalendar';
 import { AdminSectionHeader, ListSkeleton, useEditorState } from './shared';
 
@@ -83,12 +80,6 @@ const storeView = (view: CalendarView) => {
   } catch {
     // Sin almacenamiento (modo privado): la vista se elige de nuevo al volver.
   }
-};
-
-const TIME_COLUMN_CLASSES: Record<Appointment['status'], string> = {
-  pending: 'bg-pending-container text-pending',
-  confirmed: 'bg-confirmed-container text-confirmed',
-  cancelled: 'bg-cancelled-container text-cancelled',
 };
 
 const STATUS_SUCCESS_MESSAGES: Record<Appointment['status'], string> = {
@@ -136,10 +127,9 @@ export default function AppointmentsTab({ data, settings }: AppointmentsTabProps
   const toast = useToast();
   const editor = useEditorState<EditorTarget>();
   const stripRef = useRef<HTMLDivElement>(null);
-  const calendarRef = useRef<HTMLDivElement>(null);
-  const scrollToCalendarRef = useRef(false);
   const [view, setView] = useState<CalendarView>(readStoredView);
   const [selectedDate, setSelectedDate] = useState(getTodayDateKey);
+  const [expandedMonthDate, setExpandedMonthDate] = useState<string | null>(null);
   const [employeeFilter, setEmployeeFilter] = useState(ALL_EMPLOYEES);
   const [showAllPending, setShowAllPending] = useState(false);
   const [updating, setUpdating] = useState<{ id: string; status: Appointment['status'] } | null>(null);
@@ -149,6 +139,12 @@ export default function AppointmentsTab({ data, settings }: AppointmentsTabProps
   const isToday = selectedDate === todayKey;
   const isMonthView = view === 'month';
   const monthPrefix = getMonthPrefix(selectedDate);
+  const activeExpandedDate = isMonthView && expandedMonthDate && getMonthPrefix(expandedMonthDate) === monthPrefix
+    ? expandedMonthDate
+    : null;
+  const detailDate = isMonthView ? activeExpandedDate : selectedDate;
+  const isTodayExpandedInMonth = isToday && activeExpandedDate === todayKey;
+
   const hasManyEmployees = employees.length > 1;
   const activeFilter = hasManyEmployees && employees.some((employee) => employee.id === employeeFilter)
     ? employeeFilter
@@ -160,11 +156,13 @@ export default function AppointmentsTab({ data, settings }: AppointmentsTabProps
       : appointments.filter((appointment) => getEmployeeIdWithFallback(appointment) === activeFilter)
   ), [appointments, activeFilter]);
 
-  const dayAppointments = useMemo(() => (
-    visibleAppointments
-      .filter((appointment) => appointment.date === selectedDate)
-      .sort(sortByDateAndTime)
-  ), [visibleAppointments, selectedDate]);
+  const detailAppointments = useMemo(() => (
+    detailDate === null
+      ? []
+      : visibleAppointments
+        .filter((appointment) => appointment.date === detailDate)
+        .sort(sortByDateAndTime)
+  ), [visibleAppointments, detailDate]);
 
   const upcomingPending = useMemo(() => (
     visibleAppointments
@@ -203,13 +201,13 @@ export default function AppointmentsTab({ data, settings }: AppointmentsTabProps
 
   const visiblePending = showAllPending ? upcomingPending : upcomingPending.slice(0, PENDING_PREVIEW_COUNT);
   const contacts = useAppointmentContacts(
-    [...(isMonthView ? [] : dayAppointments), ...visiblePending].map((appointment) => appointment.id),
+    [...detailAppointments, ...visiblePending].map((appointment) => appointment.id),
   );
 
-  const dayStats = statsByDate.get(selectedDate) ?? { active: 0, pending: 0 };
-  const daySummary = summarizePeriod({
-    ...dayStats,
-    confirmedTotal: dayAppointments
+  const detailStats = detailDate ? (statsByDate.get(detailDate) ?? { active: 0, pending: 0 }) : { active: 0, pending: 0 };
+  const detailSummary = summarizePeriod({
+    ...detailStats,
+    confirmedTotal: detailAppointments
       .filter((appointment) => appointment.status === 'confirmed')
       .reduce((total, appointment) => total + (Number(appointment.price) || 0), 0),
   });
@@ -237,34 +235,43 @@ export default function AppointmentsTab({ data, settings }: AppointmentsTabProps
     });
   }, [selectedDate, stripDateKeys, view]);
 
-  // Al abrir un día desde el mes, si la página quedó más abajo, volver al encabezado del día.
-  useEffect(() => {
-    if (!scrollToCalendarRef.current || isMonthView) return;
-    scrollToCalendarRef.current = false;
-
-    const calendar = calendarRef.current;
-    const headerHeight = document.querySelector('header')?.getBoundingClientRect().height ?? 0;
-    if (calendar && calendar.getBoundingClientRect().top < headerHeight) {
-      calendar.scrollIntoView({ block: 'start', behavior: 'smooth' });
-    }
-  }, [isMonthView]);
-
   const changeDate = (nextDate: string) => {
     setSelectedDate(isValidDateKey(nextDate) ? nextDate : getTodayDateKey());
     setActionError('');
   };
 
+  const changeMonth = (amount: number) => {
+    changeDate(shiftDateKeyByMonths(selectedDate, amount));
+    setExpandedMonthDate(null);
+  };
+
   const chooseView = (nextView: CalendarView) => {
     setView(nextView);
     storeView(nextView);
+    setActionError('');
   };
 
-  /** Muestra la agenda de ese día (sin cambiar la vista que se recuerda). */
+  /** Despliega u oculta los turnos de ese día debajo de su renglón en la vista mensual. */
+  const toggleMonthDay = (dateKey: string) => {
+    setActionError('');
+    if (activeExpandedDate === dateKey) {
+      setExpandedMonthDate(null);
+      return;
+    }
+    setSelectedDate(dateKey);
+    setExpandedMonthDate(dateKey);
+  };
+
+  const closeMonthDay = () => {
+    setExpandedMonthDate(null);
+    setActionError('');
+  };
+
+  /** Muestra ese día respetando la vista activa (en Mes lo despliega en su renglón; en Día lo selecciona). */
   const openDay = (dateKey: string) => {
     changeDate(dateKey);
     if (isMonthView) {
-      scrollToCalendarRef.current = true;
-      setView('day');
+      setExpandedMonthDate(dateKey);
     }
   };
 
@@ -322,6 +329,7 @@ export default function AppointmentsTab({ data, settings }: AppointmentsTabProps
   const handleSaved = ({ date, created, contactError }: AppointmentSavedResult) => {
     editor.close();
     changeDate(date);
+    if (isMonthView) setExpandedMonthDate(date);
     toast.success(created ? 'Turno creado.' : 'Turno actualizado.');
     if (contactError) toast.error(contactError);
   };
@@ -363,12 +371,68 @@ export default function AppointmentsTab({ data, settings }: AppointmentsTabProps
     );
   };
 
+  const renderMonthDayDetail = (dateKey: string, headingId: string) => {
+    const isDetailToday = dateKey === todayKey;
+
+    return (
+      <div>
+        <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0">
+            <h3 id={headingId} className="font-serif text-base leading-snug text-primary sm:text-lg">
+              {isDetailToday ? `Hoy, ${formatDateKeyLong(dateKey)}` : capitalize(formatDateKeyLong(dateKey))}
+            </h3>
+            <p className="text-xs text-on-surface-variant">
+              {appointmentsLoaded ? detailSummary : 'Cargando turnos…'}
+            </p>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <Button size="sm" icon={<Plus />} onClick={() => editor.open({ appointment: null, date: dateKey })}>
+              Nuevo turno
+            </Button>
+            <IconButton
+              size="sm"
+              label="Cerrar detalle del día"
+              icon={<X />}
+              onClick={closeMonthDay}
+            />
+          </div>
+        </div>
+
+        {actionError && <Notice tone="error" className="mb-3">{actionError}</Notice>}
+
+        {!appointmentsLoaded ? (
+          <ListSkeleton rows={2} />
+        ) : detailAppointments.length === 0 ? (
+          <div className="rounded-card border border-dashed border-outline bg-white/80 px-4 py-6 text-center">
+            <p className="font-serif text-base text-primary">No hay turnos para este día</p>
+            <p className="mt-0.5 text-xs text-on-surface-variant">
+              {isDetailToday
+                ? 'Las reservas nuevas aparecen acá al instante, o podés cargar un turno.'
+                : 'Podés cargar un turno para esta fecha con el botón de arriba.'}
+            </p>
+          </div>
+        ) : (
+          <DayAppointmentList
+            appointments={detailAppointments}
+            employees={employees}
+            contacts={contacts}
+            updating={updating}
+            onChangeStatus={(appointment, status) => void changeStatus(appointment, status)}
+            onEdit={(appointment) => editor.open({ appointment, date: appointment.date })}
+            renderWhatsAppLink={(appointment) => renderWhatsAppLink(appointment, false)}
+            className="space-y-2.5"
+          />
+        )}
+      </div>
+    );
+  };
+
   return (
     <div>
       <AdminSectionHeader
         title="Turnos"
         description={isMonthView
-          ? 'Tocá un día para ver sus turnos y confirmarlos o editarlos.'
+          ? 'Tocá un día para desplegar sus turnos ahí mismo y confirmarlos o editarlos.'
           : 'Confirmá, cancelá o editá los turnos de cada día.'}
         actions={(
           <>
@@ -458,6 +522,8 @@ export default function AppointmentsTab({ data, settings }: AppointmentsTabProps
         </Card>
       )}
 
+      {actionError && !activeExpandedDate && <Notice tone="error" className="mb-4">{actionError}</Notice>}
+
       {isMonthView ? (
         <Card padding="none" className="mb-5 overflow-hidden">
           <div className="flex items-center gap-2 p-3 sm:p-4">
@@ -465,7 +531,7 @@ export default function AppointmentsTab({ data, settings }: AppointmentsTabProps
               label="Mes anterior"
               icon={<ChevronLeft />}
               variant="secondary"
-              onClick={() => changeDate(shiftDateKeyByMonths(selectedDate, -1))}
+              onClick={() => changeMonth(-1)}
             />
             <div className="min-w-0 flex-1 text-center" aria-live="polite">
               <p className="text-balance font-serif text-lg leading-tight text-primary">
@@ -477,20 +543,26 @@ export default function AppointmentsTab({ data, settings }: AppointmentsTabProps
               label="Mes siguiente"
               icon={<ChevronRight />}
               variant="secondary"
-              onClick={() => changeDate(shiftDateKeyByMonths(selectedDate, 1))}
+              onClick={() => changeMonth(1)}
             />
           </div>
 
           <MonthCalendar
             selectedDate={selectedDate}
+            expandedDate={activeExpandedDate}
             todayKey={todayKey}
             appointments={visibleAppointments}
             loaded={appointmentsLoaded}
-            onOpenDay={openDay}
+            onToggleDay={toggleMonthDay}
+            renderDayDetail={renderMonthDayDetail}
           />
 
           <div className="flex flex-wrap items-center gap-2 border-t border-outline-variant p-3 sm:p-4">
-            <Button variant={isToday ? 'soft' : 'secondary'} disabled={isToday} onClick={() => changeDate(todayKey)}>
+            <Button
+              variant={isTodayExpandedInMonth ? 'soft' : 'secondary'}
+              disabled={isTodayExpandedInMonth}
+              onClick={() => openDay(todayKey)}
+            >
               Hoy
             </Button>
             {hasManyEmployees && (
@@ -516,7 +588,7 @@ export default function AppointmentsTab({ data, settings }: AppointmentsTabProps
           </div>
         </Card>
       ) : (
-        <div ref={calendarRef} className="scroll-mt-20 md:scroll-mt-32">
+        <>
           <Card padding="none" className="mb-5 overflow-hidden">
             <div className="flex items-center gap-2 p-3 sm:p-4">
               <IconButton
@@ -529,7 +601,7 @@ export default function AppointmentsTab({ data, settings }: AppointmentsTabProps
                 <p className="text-balance font-serif text-lg leading-tight text-primary">
                   {isToday ? 'Hoy, ' : ''}{isToday ? formatDateKeyLong(selectedDate) : capitalize(formatDateKeyLong(selectedDate))}
                 </p>
-                <p className="text-xs text-on-surface-variant">{appointmentsLoaded ? daySummary : 'Cargando turnos…'}</p>
+                <p className="text-xs text-on-surface-variant">{appointmentsLoaded ? detailSummary : 'Cargando turnos…'}</p>
               </div>
               <IconButton
                 label="Día siguiente"
@@ -615,124 +687,32 @@ export default function AppointmentsTab({ data, settings }: AppointmentsTabProps
               )}
             </div>
           </Card>
-        </div>
-      )}
 
-      {actionError && <Notice tone="error" className="mb-4">{actionError}</Notice>}
-
-      {isMonthView ? null : !appointmentsLoaded ? (
-        <ListSkeleton rows={3} />
-      ) : dayAppointments.length === 0 ? (
-        <EmptyState
-          icon={<CalendarDays />}
-          title="No hay turnos para este día"
-          description={isToday ? 'Las reservas nuevas aparecen acá al instante.' : 'Elegí otro día en la tira o cargá un turno.'}
-          action={(
-            <Button variant="secondary" icon={<Plus />} onClick={() => editor.open({ appointment: null, date: selectedDate })}>
-              Nuevo turno
-            </Button>
+          {!appointmentsLoaded ? (
+            <ListSkeleton rows={3} />
+          ) : detailAppointments.length === 0 ? (
+            <EmptyState
+              icon={<CalendarDays />}
+              title="No hay turnos para este día"
+              description={isToday ? 'Las reservas nuevas aparecen acá al instante.' : 'Elegí otro día en la tira o cargá un turno.'}
+              action={(
+                <Button variant="secondary" icon={<Plus />} onClick={() => editor.open({ appointment: null, date: selectedDate })}>
+                  Nuevo turno
+                </Button>
+              )}
+            />
+          ) : (
+            <DayAppointmentList
+              appointments={detailAppointments}
+              employees={employees}
+              contacts={contacts}
+              updating={updating}
+              onChangeStatus={(appointment, status) => void changeStatus(appointment, status)}
+              onEdit={(appointment) => editor.open({ appointment, date: appointment.date })}
+              renderWhatsAppLink={(appointment) => renderWhatsAppLink(appointment, false)}
+            />
           )}
-        />
-      ) : (
-        <ul className="space-y-3">
-          {dayAppointments.map((appointment) => {
-            const updatingStatus = updating?.id === appointment.id ? updating.status : null;
-            const isCancelled = appointment.status === 'cancelled';
-            const clientName = `${appointment.clientFirstName} ${appointment.clientLastName}`.trim();
-            const notes = contacts[appointment.id]?.notes;
-
-            return (
-              <Card as="li" key={appointment.id} padding="none" className="overflow-hidden">
-                <div className="flex">
-                  <div
-                    className={cn(
-                      'flex w-[4.5rem] shrink-0 flex-col items-center px-2 py-4 text-center',
-                      TIME_COLUMN_CLASSES[appointment.status],
-                    )}
-                  >
-                    <span className="text-lg font-semibold leading-tight">{appointment.startTime}</span>
-                    <span className="text-xs opacity-80">{appointment.endTime}</span>
-                  </div>
-                  <div className="min-w-0 flex-1 px-4 py-3">
-                    <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
-                      <p className={cn('font-medium text-on-surface', isCancelled && 'line-through decoration-1')}>
-                        {clientName}
-                      </p>
-                      <Badge tone={APPOINTMENT_STATUS_TONES[appointment.status]}>
-                        {APPOINTMENT_STATUS_LABELS[appointment.status]}
-                      </Badge>
-                    </div>
-                    <p className="mt-1 text-sm text-on-surface">
-                      {appointment.serviceName}
-                      <span className="text-on-surface-variant"> · {formatDuration(appointment.durationMinutes)}</span>
-                    </p>
-                    <p className="text-sm text-on-surface-variant">
-                      Atiende {resolveEmployeeName(employees, appointment)} · {formatCurrency(appointment.price)}
-                      {appointment.depositAmount > 0 ? ` · Seña ${formatCurrency(appointment.depositAmount)}` : ''}
-                    </p>
-                    {notes && (
-                      <p className="mt-2 flex gap-1.5 text-xs text-on-surface-variant">
-                        <StickyNote aria-hidden="true" className="mt-px size-3.5 shrink-0" />
-                        <span className="sr-only">Notas: </span>
-                        <span className="line-clamp-2 whitespace-pre-line">{notes}</span>
-                      </p>
-                    )}
-                  </div>
-                </div>
-
-                <div className="flex gap-2 border-t border-outline-variant px-3 py-2">
-                  {appointment.status === 'pending' && (
-                    <Button
-                      className="flex-1 sm:flex-none"
-                      icon={<Check className="max-sm:hidden" />}
-                      loading={updatingStatus === 'confirmed'}
-                      disabled={updating !== null}
-                      onClick={() => void changeStatus(appointment, 'confirmed')}
-                    >
-                      Confirmar
-                    </Button>
-                  )}
-                  {appointment.status !== 'cancelled' && (
-                    <Button
-                      variant="secondary"
-                      className="flex-1 sm:flex-none"
-                      icon={<X className="max-sm:hidden" />}
-                      loading={updatingStatus === 'cancelled'}
-                      disabled={updating !== null}
-                      onClick={() => void changeStatus(appointment, 'cancelled')}
-                    >
-                      Cancelar
-                    </Button>
-                  )}
-                  {isCancelled && (
-                    <Button
-                      variant="secondary"
-                      className="flex-1 sm:flex-none"
-                      icon={<RotateCcw className="max-sm:hidden" />}
-                      loading={updatingStatus === 'confirmed'}
-                      disabled={updating !== null}
-                      onClick={() => void changeStatus(appointment, 'confirmed')}
-                    >
-                      Reactivar
-                    </Button>
-                  )}
-                  <div className="flex gap-1 sm:ml-auto">
-                    {renderWhatsAppLink(appointment, false)}
-                    <Button
-                      variant="ghost"
-                      className="max-sm:px-3"
-                      icon={<Pencil />}
-                      aria-label={`Editar el turno de las ${appointment.startTime} (${clientName})`}
-                      onClick={() => editor.open({ appointment, date: appointment.date })}
-                    >
-                      <span className="max-sm:sr-only">Editar</span>
-                    </Button>
-                  </div>
-                </div>
-              </Card>
-            );
-          })}
-        </ul>
+        </>
       )}
 
       {editor.state && (

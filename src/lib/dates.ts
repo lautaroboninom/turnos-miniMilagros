@@ -51,6 +51,16 @@ export const getMonthGridDateKeys = (value: string) => {
   }).map(getDateKey);
 };
 
+/** Semanas (renglones de 7 días, de lunes a domingo) que cubren la grilla del mes. */
+export const getMonthGridWeeks = (value: string) => {
+  const days = getMonthGridDateKeys(value);
+  const weeks: string[][] = [];
+  for (let index = 0; index < days.length; index += 7) {
+    weeks.push(days.slice(index, index + 7));
+  }
+  return weeks;
+};
+
 /** "2026-12", para saber si una fecha es de ese mes. */
 export const getMonthPrefix = (value: string) => value.slice(0, 7);
 
