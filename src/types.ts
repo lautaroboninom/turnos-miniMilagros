@@ -43,6 +43,28 @@ export interface Appointment {
   employeeName?: string;
 }
 
+export type PaymentAdjustment = 'normal' | 'discount' | 'pay_later' | 'prior_debt';
+
+/** Datos de cobro real y seña de un turno (guardados en `appointmentPrivate`, solo admin). */
+export interface AppointmentBilling {
+  /** Monto de seña realmente cobrado (0 si no abonó seña). */
+  depositPaidAmount: number;
+  /** Fecha YYYY-MM-DD en que se cobró realmente la seña ('' si no hay seña cobrada). */
+  depositPaidDate: string;
+  /** Monto cobrado al trabajar el turno; null si todavía no se registró el cobro. */
+  servicePaidAmount: number | null;
+  /** Fecha YYYY-MM-DD en que se cobró el turno ('' si no se registró; por defecto la fecha del turno). */
+  servicePaidDate: string;
+  /** Motivo o tipo de ajuste sobre el cobro del turno. */
+  paymentAdjustment: PaymentAdjustment;
+  /** Aclaración libre (descuento aplicado, deuda saldada, cuándo paga, etc.). */
+  paymentNotes: string;
+  /** Fecha YYYY-MM-DD del turno asociado. */
+  appointmentDate: string;
+  /** Mayor fecha YYYY-MM-DD entre el turno y sus cobros, para consultas por rango. */
+  lastBillingDate: string;
+}
+
 /** Resumen que la reserva pública le pasa a la pantalla de confirmación. */
 export interface ReservationSummary {
   clientFirstName: string;

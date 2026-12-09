@@ -64,6 +64,32 @@ export const getMonthGridWeeks = (value: string) => {
 /** "2026-12", para saber si una fecha es de ese mes. */
 export const getMonthPrefix = (value: string) => value.slice(0, 7);
 
+/** Lunes y domingo (YYYY-MM-DD) de la semana de esa fecha. */
+export const getWeekDateRange = (value: string) => {
+  const baseDate = isValidDateKey(value) ? parseDateKey(value) : new Date();
+  return {
+    start: getDateKey(startOfWeek(baseDate, { weekStartsOn: 1 })),
+    end: getDateKey(endOfWeek(baseDate, { weekStartsOn: 1 })),
+  };
+};
+
+/** Primer y último día (YYYY-MM-DD) del mes de esa fecha. */
+export const getMonthDateRange = (value: string) => {
+  const baseDate = isValidDateKey(value) ? parseDateKey(value) : new Date();
+  return {
+    start: getDateKey(startOfMonth(baseDate)),
+    end: getDateKey(endOfMonth(baseDate)),
+  };
+};
+
+/** "lun 7/12 al dom 13/12" */
+export const formatWeekRangeShort = (startKey: string, endKey: string) => {
+  if (!isValidDateKey(startKey) || !isValidDateKey(endKey)) return `${startKey} – ${endKey}`;
+  const startLabel = format(parseDateKey(startKey), 'EEE d/M', { locale: es }).replace('.', '');
+  const endLabel = format(parseDateKey(endKey), 'EEE d/M', { locale: es }).replace('.', '');
+  return `${startLabel} al ${endLabel}`;
+};
+
 /** diciembre 2026 */
 export const formatMonthLong = (value: string) => (
   isValidDateKey(value) ? format(parseDateKey(value), 'MMMM yyyy', { locale: es }) : value

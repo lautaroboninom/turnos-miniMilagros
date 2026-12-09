@@ -1,7 +1,15 @@
 import type { ReactNode } from 'react';
-import { Check, Pencil, RotateCcw, StickyNote, X } from 'lucide-react';
+import { Check, Pencil, RotateCcw, StickyNote, Wallet, X } from 'lucide-react';
 import { Badge, Button, Card } from '../../components/ui';
 import type { AppointmentContact } from '../../hooks/useAppointmentContacts';
+import {
+  getExpectedTurnBalance,
+  getRecordedDepositAmount,
+  hasRecordedDeposit,
+  hasRecordedServicePayment,
+  PAYMENT_ADJUSTMENT_LABELS,
+} from '../../lib/billing';
+import { formatDateKeyShort } from '../../lib/dates';
 import { resolveEmployeeName } from '../../lib/employees';
 import { formatCurrency, formatDuration } from '../../lib/format';
 import { cn } from '../../lib/utils';
@@ -20,18 +28,20 @@ type DayAppointmentListProps = {
   contacts: Record<string, AppointmentContact | undefined>;
   updating: { id: string; status: Appointment['status'] } | null;
   onChangeStatus: (appointment: Appointment, status: Appointment['status']) => void;
+  onOpenPayment: (appointment: Appointment) => void;
   onEdit: (appointment: Appointment) => void;
   renderWhatsAppLink: (appointment: Appointment) => ReactNode;
   className?: string;
 };
 
-/** Tarjetas con los turnos de un día y sus acciones (confirmar, cancelar, reactivar, WhatsApp y editar). */
+/** Tarjetas con los turnos de un día y sus acciones (confirmar, cobrar, cancelar, reactivar, WhatsApp y editar). */
 export default function DayAppointmentList({
   appointments,
   employees,
   contacts,
   updating,
   onChangeStatus,
+  onOpenPayment,
   onEdit,
   renderWhatsAppLink,
   className,
@@ -42,7 +52,17 @@ export default function DayAppointmentList({
         const updatingStatus = updating?.id === appointment.id ? updating.status : null;
         const isCancelled = appointment.status === 'cancelled';
         const clientName = `${appointment.clientFirstName} ${appointment.clientLastName}`.trim();
-        const notes = contacts[appointment.id]?.notes;
+        const contact = contacts[appointment.id];
+        const notes = contact?.notes;
+        const hasDeposit = hasRecordedDeposit(contact);
+        const depositPaid = getRecordedDepositAmount(contact);
+        const depositOnOtherDay = Boolean(
+          hasDeposit && contact?.depositPaidDate && contact.depositPaidDate !== appointment.date,
+        );
+        const hasServiceCharge = !isCancelled && hasRecordedServicePayment(contact);
+        const expectedBalance = getExpectedTurnBalance(appointment, contact);
+        const adjustment = contact?.paymentAdjustment ?? 'normal';
+        const paymentNotes = contact?.paymentNotes;
 
         return (
           <Card as="li" key={appointment.id} padding="none" className="overflow-hidden">
@@ -71,8 +91,43 @@ export default function DayAppointmentList({
                 </p>
                 <p className="text-sm text-on-surface-variant">
                   Atiende {resolveEmployeeName(employees, appointment)} · {formatCurrency(appointment.price)}
-                  {appointment.depositAmount > 0 ? ` · Seña ${formatCurrency(appointment.depositAmount)}` : ''}
+                  {hasDeposit
+                    ? ` · Seña cobrada ${formatCurrency(depositPaid)}${
+                      depositOnOtherDay && contact?.depositPaidDate
+                        ? ` (${formatDateKeyShort(contact.depositPaidDate).slice(0, 5)})`
+                        : ''
+                    }`
+                    : appointment.status === 'pending' && appointment.depositAmount > 0
+                      ? ` · Seña sugerida ${formatCurrency(appointment.depositAmount)}`
+                      : ''}
+                  {appointment.status === 'confirmed' && !hasServiceCharge && hasDeposit
+                    ? ` · Restan ${formatCurrency(expectedBalance)}`
+                    : ''}
                 </p>
+
+                {hasServiceCharge && contact && (
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                    <Badge
+                      tone={adjustment === 'pay_later' ? 'pending' : 'confirmed'}
+                      icon={<Wallet aria-hidden="true" />}
+                    >
+                      Cobrado {formatCurrency(contact.servicePaidAmount)}
+                      {adjustment !== 'normal' ? ` · ${PAYMENT_ADJUSTMENT_LABELS[adjustment]}` : ''}
+                    </Badge>
+                    {paymentNotes && (
+                      <span className="text-xs text-on-surface-variant">{paymentNotes}</span>
+                    )}
+                  </div>
+                )}
+
+                {isCancelled && hasDeposit && (
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                    <Badge tone="pending" icon={<Wallet aria-hidden="true" />}>
+                      Seña retenida {formatCurrency(depositPaid)}
+                    </Badge>
+                  </div>
+                )}
+
                 {notes && (
                   <p className="mt-2 flex gap-1.5 text-xs text-on-surface-variant">
                     <StickyNote aria-hidden="true" className="mt-px size-3.5 shrink-0" />
@@ -83,7 +138,7 @@ export default function DayAppointmentList({
               </div>
             </div>
 
-            <div className="flex gap-2 border-t border-outline-variant px-3 py-2">
+            <div className="flex flex-wrap gap-2 border-t border-outline-variant px-3 py-2">
               {appointment.status === 'pending' && (
                 <Button
                   className="flex-1 sm:flex-none"
@@ -93,6 +148,18 @@ export default function DayAppointmentList({
                   onClick={() => onChangeStatus(appointment, 'confirmed')}
                 >
                   Confirmar
+                </Button>
+              )}
+              {appointment.status === 'confirmed' && (
+                <Button
+                  variant={hasServiceCharge ? 'soft' : 'primary'}
+                  className="flex-1 sm:flex-none"
+                  icon={<Wallet className="max-sm:hidden" />}
+                  disabled={updating !== null}
+                  aria-label={`${hasServiceCharge ? 'Editar cobro' : 'Registrar cobro'} del turno de las ${appointment.startTime} (${clientName})`}
+                  onClick={() => onOpenPayment(appointment)}
+                >
+                  {hasServiceCharge ? 'Editar cobro' : 'Cobrar'}
                 </Button>
               )}
               {appointment.status !== 'cancelled' && (
@@ -108,16 +175,29 @@ export default function DayAppointmentList({
                 </Button>
               )}
               {isCancelled && (
-                <Button
-                  variant="secondary"
-                  className="flex-1 sm:flex-none"
-                  icon={<RotateCcw className="max-sm:hidden" />}
-                  loading={updatingStatus === 'confirmed'}
-                  disabled={updating !== null}
-                  onClick={() => onChangeStatus(appointment, 'confirmed')}
-                >
-                  Reactivar
-                </Button>
+                <>
+                  <Button
+                    variant="secondary"
+                    className="flex-1 sm:flex-none"
+                    icon={<RotateCcw className="max-sm:hidden" />}
+                    loading={updatingStatus === 'confirmed'}
+                    disabled={updating !== null}
+                    onClick={() => onChangeStatus(appointment, 'confirmed')}
+                  >
+                    Reactivar
+                  </Button>
+                  {hasDeposit && (
+                    <Button
+                      variant="soft"
+                      className="flex-1 sm:flex-none"
+                      icon={<Wallet className="max-sm:hidden" />}
+                      disabled={updating !== null}
+                      onClick={() => onOpenPayment(appointment)}
+                    >
+                      Editar seña
+                    </Button>
+                  )}
+                </>
               )}
               <div className="flex gap-1 sm:ml-auto">
                 {renderWhatsAppLink(appointment)}

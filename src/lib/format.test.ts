@@ -4,8 +4,11 @@ import {
   formatDateKeyShort,
   formatDateLong,
   formatMonthLong,
+  formatWeekRangeShort,
+  getMonthDateRange,
   getMonthGridDateKeys,
   getMonthGridWeeks,
+  getWeekDateRange,
   isValidDateKey,
   shiftDateKey,
   shiftDateKeyByMonths,
@@ -116,6 +119,14 @@ describe('fechas', () => {
     expect(decemberWeeks).toHaveLength(5);
     expect(decemberWeeks.every((week) => week.length === 7)).toBe(true);
     expect(decemberWeeks[1]).toContain('2026-12-08');
+  });
+
+  it('calcula el rango semanal de lunes a domingo y el rango mensual', () => {
+    expect(getWeekDateRange('2026-12-08')).toEqual({ start: '2026-12-07', end: '2026-12-13' });
+    // Si cae domingo, pertenece a la semana que arrancó el lunes anterior.
+    expect(getWeekDateRange('2026-12-13')).toEqual({ start: '2026-12-07', end: '2026-12-13' });
+    expect(formatWeekRangeShort('2026-12-07', '2026-12-13')).toBe('lun 7/12 al dom 13/12');
+    expect(getMonthDateRange('2026-02-15')).toEqual({ start: '2026-02-01', end: '2026-02-28' });
   });
 });
 

@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
 import { collection, documentId, onSnapshot, query, where } from 'firebase/firestore';
 import { APPOINTMENT_PRIVATE_COLLECTION, db, logFirestoreError, OperationType } from '../firebase';
+import { normalizeAppointmentBilling } from '../lib/billing';
+import type { AppointmentBilling } from '../types';
 
 /** Datos privados de un turno (colección `appointmentPrivate`, solo admin). */
-export type AppointmentContact = {
+export type AppointmentContact = AppointmentBilling & {
   clientPhone: string;
   notes: string;
 };
@@ -14,6 +16,7 @@ const MAX_IDS_PER_QUERY = 30;
 export const normalizeAppointmentContact = (data: Record<string, unknown> | undefined): AppointmentContact => ({
   clientPhone: typeof data?.clientPhone === 'string' ? data.clientPhone : '',
   notes: typeof data?.notes === 'string' ? data.notes : '',
+  ...normalizeAppointmentBilling(data),
 });
 
 /**

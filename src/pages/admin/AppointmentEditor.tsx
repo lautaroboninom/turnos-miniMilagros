@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { doc, getDoc, setDoc, updateDoc } from 'firebase/firestore';
-import { Button, Field, Input, Notice, Select, Sheet, Textarea, useConfirm } from '../../components/ui';
+import { Button, Field, Input, Notice, Select, Sheet, Switch, Textarea, useConfirm } from '../../components/ui';
 import {
   APPOINTMENT_PRIVATE_COLLECTION,
   createAppointmentId,
@@ -19,6 +19,7 @@ import {
   isValidTimeValue,
   slotFitsWithinAvailabilityWindow,
 } from '../../lib/availability';
+import { buildBillingFirestoreFields, hasRecordedDeposit, hasRecordedServicePayment, MAX_BILLING_AMOUNT } from '../../lib/billing';
 import { getTodayDateKey, isValidDateKey, parseDateKey } from '../../lib/dates';
 import { getEmployeeIdWithFallback, getEmployeeNameWithFallback } from '../../lib/employees';
 import { formatCurrency, formatDuration, parseLocalizedNumber, roundCurrency } from '../../lib/format';
@@ -39,8 +40,12 @@ type AppointmentDraft = {
   date: string;
   startTime: string;
   status: Appointment['status'];
-  /** Texto del campo; vacío equivale a 0. */
+  /** Seña sugerida (para recordatorios por WhatsApp); vacío equivale a 0. */
   depositAmount: string;
+  /** Si la clienta ya abonó efectivamente la seña. */
+  depositPaidEnabled: boolean;
+  depositPaidAmount: string;
+  depositPaidDate: string;
   clientPhone: string;
   notes: string;
 };
@@ -56,12 +61,16 @@ const toDraft = (appointment: Appointment): AppointmentDraft => ({
   startTime: appointment.startTime,
   status: appointment.status,
   depositAmount: appointment.depositAmount > 0 ? String(appointment.depositAmount) : '',
+  depositPaidEnabled: false,
+  depositPaidAmount: appointment.depositAmount > 0 ? String(appointment.depositAmount) : '',
+  depositPaidDate: getTodayDateKey(),
   clientPhone: '',
   notes: '',
 });
 
 const createDraft = (services: Service[], settings: StudioSettings, date: string): AppointmentDraft => {
   const service = services.find((entry) => entry.isActive) ?? services[0];
+  const suggestedDeposit = settings.depositAmount > 0 ? String(settings.depositAmount) : '';
 
   return {
     serviceId: service?.id ?? '',
@@ -72,7 +81,10 @@ const createDraft = (services: Service[], settings: StudioSettings, date: string
     startTime: '',
     // Los turnos que carga el estudio ya están acordados con la clienta.
     status: 'confirmed',
-    depositAmount: settings.depositAmount > 0 ? String(settings.depositAmount) : '',
+    depositAmount: suggestedDeposit,
+    depositPaidEnabled: false,
+    depositPaidAmount: suggestedDeposit,
+    depositPaidDate: getTodayDateKey(),
     clientPhone: '',
     notes: '',
   };
@@ -171,11 +183,19 @@ export default function AppointmentEditor({
       .then((snapshot) => {
         if (cancelled) return;
         const contact = snapshot.exists() ? normalizeAppointmentContact(snapshot.data()) : null;
+        const recordedDeposit = hasRecordedDeposit(contact);
         setSavedContact(contact);
         setDraft((current) => ({
           ...current,
           clientPhone: contact?.clientPhone ?? '',
           notes: contact?.notes ?? '',
+          depositPaidEnabled: recordedDeposit,
+          depositPaidAmount: recordedDeposit
+            ? String(contact!.depositPaidAmount)
+            : (appointment.depositAmount > 0 ? String(appointment.depositAmount) : ''),
+          depositPaidDate: recordedDeposit && contact?.depositPaidDate
+            ? contact.depositPaidDate
+            : getTodayDateKey(),
         }));
         setContactState('ready');
       })
@@ -245,11 +265,14 @@ export default function AppointmentEditor({
     updateDraft(isNew && service ? { serviceId, employeeId: getEmployeeIdWithFallback(service) } : { serviceId });
   };
 
-  const saveContact = async (appointmentId: string, clientPhone: string, notes: string) => {
+  const savePrivateData = async (
+    appointmentId: string,
+    payload: Record<string, unknown>,
+  ) => {
     const now = new Date().toISOString();
     await setDoc(
       doc(db, APPOINTMENT_PRIVATE_COLLECTION, appointmentId),
-      savedContact ? { clientPhone, notes, updatedAt: now } : { clientPhone, notes, createdAt: now, updatedAt: now },
+      savedContact ? { ...payload, updatedAt: now } : { ...payload, createdAt: now, updatedAt: now },
       { merge: true },
     );
   };
@@ -304,10 +327,26 @@ export default function AppointmentEditor({
 
     const parsedDeposit = draft.depositAmount.trim() === '' ? 0 : parseLocalizedNumber(draft.depositAmount);
     if (parsedDeposit === null || parsedDeposit < 0) {
-      setError('Revisá la seña: tiene que ser un número (0 si no dejó seña).');
+      setError('Revisá la seña sugerida: tiene que ser un número (0 si no aplica).');
       return;
     }
     const depositAmount = roundCurrency(parsedDeposit);
+
+    let depositPaidAmount = 0;
+    let depositPaidDate = '';
+    if (draft.depositPaidEnabled) {
+      const parsedPaidDeposit = parseLocalizedNumber(draft.depositPaidAmount);
+      if (parsedPaidDeposit === null || parsedPaidDeposit <= 0 || parsedPaidDeposit > MAX_BILLING_AMOUNT) {
+        setError('Ingresá el monto de la seña cobrada, o desactivá «Ya abonó seña».');
+        return;
+      }
+      if (!isValidDateKey(draft.depositPaidDate)) {
+        setError('Elegí la fecha en que se cobró la seña.');
+        return;
+      }
+      depositPaidAmount = roundCurrency(parsedPaidDeposit);
+      depositPaidDate = draft.depositPaidDate;
+    }
 
     let clientPhone = '';
     if (phoneValue) {
@@ -375,8 +414,17 @@ export default function AppointmentEditor({
       }
     }
 
+    const previousDepositPaid = hasRecordedDeposit(savedContact) ? savedContact!.depositPaidAmount : 0;
+    const previousDepositDate = hasRecordedDeposit(savedContact) ? savedContact!.depositPaidDate : '';
+    const existingHasBilling = hasRecordedDeposit(savedContact) || hasRecordedServicePayment(savedContact);
+    const depositBillingChanged = depositPaidAmount !== previousDepositPaid || depositPaidDate !== previousDepositDate;
+    const dateChangedWithBilling = Boolean(liveAppointment && date !== liveAppointment.date && existingHasBilling);
+
+    const shouldWriteBilling = contactState === 'ready' && (depositBillingChanged || dateChangedWithBilling);
     const contactChanged = contactState === 'ready' && (
-      clientPhone !== (savedContact?.clientPhone ?? '') || notes !== (savedContact?.notes ?? '')
+      clientPhone !== (savedContact?.clientPhone ?? '')
+      || notes !== (savedContact?.notes ?? '')
+      || shouldWriteBilling
     );
 
     try {
@@ -431,10 +479,24 @@ export default function AppointmentEditor({
       let contactError: string | undefined;
       if (contactChanged) {
         try {
-          await saveContact(appointmentId, clientPhone, notes);
+          const billingPatch = shouldWriteBilling
+            ? buildBillingFirestoreFields({
+              appointmentDate: date,
+              depositPaidAmount,
+              depositPaidDate,
+              servicePaidAmount: hasRecordedServicePayment(savedContact) ? savedContact!.servicePaidAmount : null,
+              servicePaidDate: savedContact?.servicePaidDate ?? '',
+              paymentAdjustment: savedContact?.paymentAdjustment ?? 'normal',
+              paymentNotes: savedContact?.paymentNotes ?? '',
+            })
+            : {};
+          await savePrivateData(appointmentId, { clientPhone, notes, ...billingPatch });
         } catch (contactSaveError) {
           logFirestoreError(contactSaveError, OperationType.WRITE, `${APPOINTMENT_PRIVATE_COLLECTION}/${appointmentId}`);
-          contactError = getFirestoreErrorMessage(contactSaveError, 'El turno se guardó, pero el teléfono y las notas no.');
+          contactError = getFirestoreErrorMessage(
+            contactSaveError,
+            'El turno se guardó, pero los datos privados (teléfono, seña o notas) no.',
+          );
         }
       }
 
@@ -605,15 +667,56 @@ export default function AppointmentEditor({
           </p>
         )}
 
-        <Field label="Seña" hint="Dejalo vacío si no dejó seña.">
-          <Input
-            inputMode="decimal"
-            autoComplete="off"
-            placeholder="0"
-            value={draft.depositAmount}
-            onChange={(event) => updateDraft({ depositAmount: event.target.value })}
+        <div className="space-y-3 rounded-control border border-outline-variant bg-surface-container-lowest p-3.5">
+          <Switch
+            checked={draft.depositPaidEnabled}
+            disabled={contactLoading || contactUnavailable}
+            onChange={(checked) => updateDraft({
+              depositPaidEnabled: checked,
+              depositPaidAmount: checked && !draft.depositPaidAmount.trim() && draft.depositAmount.trim()
+                ? draft.depositAmount
+                : draft.depositPaidAmount,
+            })}
+            label="¿Ya abonó seña?"
+            description="Si la activás, esa seña se suma a la facturación real del día en que la cobraste."
           />
-        </Field>
+
+          {draft.depositPaidEnabled && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Seña cobrada">
+                <Input
+                  inputMode="decimal"
+                  autoComplete="off"
+                  placeholder="0"
+                  disabled={contactLoading || contactUnavailable}
+                  value={draft.depositPaidAmount}
+                  onChange={(event) => updateDraft({ depositPaidAmount: event.target.value })}
+                />
+              </Field>
+              <Field label="Fecha de cobro de la seña">
+                <Input
+                  type="date"
+                  disabled={contactLoading || contactUnavailable}
+                  value={draft.depositPaidDate}
+                  onChange={(event) => updateDraft({ depositPaidDate: event.target.value })}
+                />
+              </Field>
+            </div>
+          )}
+
+          <Field
+            label="Seña sugerida (recordatorio por WhatsApp)"
+            hint="Monto informativo para turnos pendientes. Dejalo vacío si no pedís seña."
+          >
+            <Input
+              inputMode="decimal"
+              autoComplete="off"
+              placeholder="0"
+              value={draft.depositAmount}
+              onChange={(event) => updateDraft({ depositAmount: event.target.value })}
+            />
+          </Field>
+        </div>
 
         <Field label="Notas internas" hint={`Solo las ven ustedes. ${draft.notes.length}/${MAX_NOTES_LENGTH}`}>
           <Textarea

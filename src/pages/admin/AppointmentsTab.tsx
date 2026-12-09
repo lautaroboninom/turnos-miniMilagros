@@ -14,6 +14,7 @@ import {
   Plus,
   RotateCcw,
   StickyNote,
+  Wallet,
   X,
 } from 'lucide-react';
 import {
@@ -36,11 +37,19 @@ import type { AdminData } from '../../hooks/useAdminData';
 import { useAppointmentContacts, type AppointmentContact } from '../../hooks/useAppointmentContacts';
 import { findOverlappingAppointment, isBusinessDay, isValidTimeValue } from '../../lib/availability';
 import {
+  calculateBillingOverview,
+  getRecordedDepositAmount,
+  hasRecordedDeposit,
+  hasRecordedServicePayment,
+} from '../../lib/billing';
+import {
   formatDateKeyLong,
   formatMonthLong,
+  getMonthDateRange,
   getMonthGridDateKeys,
   getMonthPrefix,
   getTodayDateKey,
+  getWeekDateRange,
   isValidDateKey,
   parseDateKey,
   shiftDateKey,
@@ -52,9 +61,11 @@ import { cn } from '../../lib/utils';
 import { buildClientMessage, buildWhatsAppWebUrl } from '../../lib/whatsapp';
 import type { Appointment, StudioSettings } from '../../types';
 import AppointmentEditor, { type AppointmentSavedResult } from './AppointmentEditor';
+import BillingSummaryCard from './BillingSummaryCard';
 import { pluralize } from './constants';
 import DayAppointmentList from './DayAppointmentList';
 import MonthCalendar from './MonthCalendar';
+import PaymentEditor, { type PaymentEditorMode } from './PaymentEditor';
 import { AdminSectionHeader, ListSkeleton, useEditorState } from './shared';
 
 const STRIP_DAYS = 14;
@@ -112,20 +123,23 @@ const formatDateKeyCompact = (dateKey: string) => (
 
 type DayStats = { active: number; pending: number };
 
-type PeriodStats = DayStats & { confirmedTotal: number };
+type PeriodStats = DayStats & { projectedTotal: number; realTotal: number };
 
-/** "5 turnos · 2 pendientes · $ 30.000 confirmados" */
-const summarizePeriod = ({ active, pending, confirmedTotal }: PeriodStats) => (
-  active === 0
+/** "5 turnos · 2 pendientes · $ 30.000 proyectados · $ 15.000 cobrados" */
+const summarizePeriod = ({ active, pending, projectedTotal, realTotal }: PeriodStats) => (
+  active === 0 && realTotal === 0
     ? 'Sin turnos activos'
     : [
-      pluralize(active, 'turno', 'turnos'),
+      active > 0 ? pluralize(active, 'turno', 'turnos') : 'Sin turnos activos',
       pending > 0 ? pluralize(pending, 'pendiente', 'pendientes') : '',
-      confirmedTotal > 0 ? `${formatCurrency(confirmedTotal)} confirmados` : '',
+      projectedTotal > 0 ? `${formatCurrency(projectedTotal)} proyectados` : '',
+      realTotal > 0 ? `${formatCurrency(realTotal)} cobrados` : '',
     ].filter(Boolean).join(' · ')
 );
 
 type EditorTarget = { appointment: Appointment | null; date: string };
+
+type PaymentEditorTarget = { appointment: Appointment; mode: PaymentEditorMode };
 
 type AppointmentsTabProps = {
   data: AdminData;
@@ -133,10 +147,18 @@ type AppointmentsTabProps = {
 };
 
 export default function AppointmentsTab({ data, settings }: AppointmentsTabProps) {
-  const { appointments, appointmentsLoadedSince, ensureAppointmentsSince, employees } = data;
+  const {
+    appointments,
+    appointmentsLoadedSince,
+    billingByAppointment,
+    billingLoadedSince,
+    ensureAppointmentsSince,
+    employees,
+  } = data;
   const confirm = useConfirm();
   const toast = useToast();
   const editor = useEditorState<EditorTarget>();
+  const paymentEditor = useEditorState<PaymentEditorTarget>();
   const stripRef = useRef<HTMLDivElement>(null);
   const calendarRef = useRef<HTMLDivElement>(null);
   const scrollToCalendarRef = useRef(false);
@@ -205,36 +227,68 @@ export default function AppointmentsTab({ data, settings }: AppointmentsTabProps
   // Primer día de la grilla del mes (puede ser del mes anterior).
   const monthGridStartKey = useMemo(() => getMonthGridDateKeys(`${monthPrefix}-01`)[0], [monthPrefix]);
 
-  // Si se mira una fecha anterior a lo cargado, el panel trae también esos turnos.
-  const rangeStartKey = isMonthView ? monthGridStartKey : stripDateKeys[0];
+  // Para calcular semana (desde el lunes) y mes completos, el panel trae desde la fecha más antigua necesaria.
+  const requiredStartKey = useMemo(() => {
+    const candidates = [
+      isMonthView ? monthGridStartKey : stripDateKeys[0],
+      getMonthDateRange(selectedDate).start,
+    ];
+    if (detailDate) {
+      candidates.push(getWeekDateRange(detailDate).start);
+    }
+    return candidates.sort()[0];
+  }, [isMonthView, monthGridStartKey, stripDateKeys, selectedDate, detailDate]);
+
   useEffect(() => {
-    ensureAppointmentsSince(rangeStartKey);
-  }, [ensureAppointmentsSince, rangeStartKey]);
-  const appointmentsLoaded = appointmentsLoadedSince !== null && rangeStartKey >= appointmentsLoadedSince;
+    ensureAppointmentsSince(requiredStartKey);
+  }, [ensureAppointmentsSince, requiredStartKey]);
+  const appointmentsLoaded = appointmentsLoadedSince !== null && requiredStartKey >= appointmentsLoadedSince;
+  const billingLoaded = appointmentsLoaded && billingLoadedSince !== null && requiredStartKey >= billingLoadedSince;
 
   const visiblePending = showAllPending ? upcomingPending : upcomingPending.slice(0, PENDING_PREVIEW_COUNT);
-  const contacts = useAppointmentContacts(
+  const rawContacts = useAppointmentContacts(
     [...detailAppointments, ...visiblePending].map((appointment) => appointment.id),
   );
+  const contacts = useMemo(
+    () => ({ ...rawContacts, ...billingByAppointment }),
+    [rawContacts, billingByAppointment],
+  );
+
+  const billingOverview = useMemo(() => calculateBillingOverview({
+    dayDateKey: detailDate,
+    monthDateKey: selectedDate,
+    appointments: visibleAppointments,
+    billingById: contacts,
+  }), [detailDate, selectedDate, visibleAppointments, contacts]);
+
+  const filteredEmployeeName = useMemo(() => (
+    activeFilter === ALL_EMPLOYEES
+      ? null
+      : employees.find((employee) => employee.id === activeFilter)?.name ?? null
+  ), [activeFilter, employees]);
 
   const detailStats = detailDate ? (statsByDate.get(detailDate) ?? { active: 0, pending: 0 }) : { active: 0, pending: 0 };
   const detailSummary = summarizePeriod({
     ...detailStats,
-    confirmedTotal: detailAppointments
-      .filter((appointment) => appointment.status === 'confirmed')
-      .reduce((total, appointment) => total + (Number(appointment.price) || 0), 0),
+    projectedTotal: billingOverview.day?.projectedTotal ?? 0,
+    realTotal: billingOverview.day?.realTotal ?? 0,
   });
 
   const monthSummary = useMemo(() => {
-    const stats: PeriodStats = { active: 0, pending: 0, confirmedTotal: 0 };
+    let active = 0;
+    let pending = 0;
     visibleAppointments.forEach((appointment) => {
       if (appointment.status === 'cancelled' || getMonthPrefix(appointment.date) !== monthPrefix) return;
-      stats.active += 1;
-      if (appointment.status === 'pending') stats.pending += 1;
-      if (appointment.status === 'confirmed') stats.confirmedTotal += Number(appointment.price) || 0;
+      active += 1;
+      if (appointment.status === 'pending') pending += 1;
     });
-    return summarizePeriod(stats);
-  }, [visibleAppointments, monthPrefix]);
+    return summarizePeriod({
+      active,
+      pending,
+      projectedTotal: billingOverview.month.projectedTotal,
+      realTotal: billingOverview.month.realTotal,
+    });
+  }, [visibleAppointments, monthPrefix, billingOverview.month.projectedTotal, billingOverview.month.realTotal]);
 
   // Mantener visible el día elegido dentro de la tira (sin mover la página).
   useEffect(() => {
@@ -307,34 +361,56 @@ export default function AppointmentsTab({ data, settings }: AppointmentsTabProps
     setView('day');
   };
 
+  const validateCanActivate = (appointment: Appointment) => {
+    if (!isValidTimeValue(appointment.startTime) || !isValidTimeValue(appointment.endTime)) {
+      setActionError('El turno tiene un horario inválido. Editalo antes de cambiar el estado.');
+      return false;
+    }
+
+    const overlapping = findOverlappingAppointment(appointments, {
+      date: appointment.date,
+      employeeId: getEmployeeIdWithFallback(appointment),
+      startTime: appointment.startTime,
+      endTime: appointment.endTime,
+      excludeId: appointment.id,
+    });
+
+    if (overlapping) {
+      setActionError(
+        `No se puede cambiar el estado: se superpone con el turno de ${overlapping.clientFirstName} ${overlapping.clientLastName} (${overlapping.startTime} a ${overlapping.endTime}).`,
+      );
+      return false;
+    }
+
+    return true;
+  };
+
   const changeStatus = async (appointment: Appointment, status: Appointment['status']) => {
     if (updating) return;
     setActionError('');
 
     if (status !== 'cancelled') {
-      if (!isValidTimeValue(appointment.startTime) || !isValidTimeValue(appointment.endTime)) {
-        setActionError('El turno tiene un horario inválido. Editalo antes de cambiar el estado.');
-        return;
-      }
+      if (!validateCanActivate(appointment)) return;
 
-      const overlapping = findOverlappingAppointment(appointments, {
-        date: appointment.date,
-        employeeId: getEmployeeIdWithFallback(appointment),
-        startTime: appointment.startTime,
-        endTime: appointment.endTime,
-        excludeId: appointment.id,
-      });
-
-      if (overlapping) {
-        setActionError(
-          `No se puede cambiar el estado: se superpone con el turno de ${overlapping.clientFirstName} ${overlapping.clientLastName} (${overlapping.startTime} a ${overlapping.endTime}).`,
-        );
+      // Si es una reserva pendiente con seña sugerida y todavía no tiene seña registrada,
+      // ofrecemos confirmarla registrando (o no) la seña en un paso.
+      if (
+        status === 'confirmed'
+        && appointment.status === 'pending'
+        && appointment.depositAmount > 0
+        && !hasRecordedDeposit(contacts[appointment.id])
+      ) {
+        paymentEditor.open({ appointment, mode: 'confirm-deposit' });
         return;
       }
     } else {
+      const contact = contacts[appointment.id];
+      const depositNote = hasRecordedDeposit(contact)
+        ? ` Tiene una seña cobrada de ${formatCurrency(getRecordedDepositAmount(contact))} (si la devolviste, podés quitarla desde Editar seña).`
+        : '';
       const proceed = await confirm({
         title: `¿Cancelar el turno de ${appointment.clientFirstName}?`,
-        description: `${appointment.serviceName}, ${capitalize(formatDateKeyLong(appointment.date))} a las ${appointment.startTime} hs. El horario vuelve a quedar libre para reservar.`,
+        description: `${appointment.serviceName}, ${capitalize(formatDateKeyLong(appointment.date))} a las ${appointment.startTime} hs. El horario vuelve a quedar libre para reservar.${depositNote}`,
         confirmLabel: 'Cancelar turno',
         cancelLabel: 'Volver',
         tone: 'danger',
@@ -356,6 +432,12 @@ export default function AppointmentsTab({ data, settings }: AppointmentsTabProps
     } finally {
       setUpdating(null);
     }
+  };
+
+  const handlePaymentSaved = ({ message, warning }: { message: string; warning?: string }) => {
+    paymentEditor.close();
+    toast.success(message);
+    if (warning) toast.error(warning);
   };
 
   const handleSaved = ({ date, created, contactError }: AppointmentSavedResult) => {
@@ -458,8 +540,10 @@ export default function AppointmentsTab({ data, settings }: AppointmentsTabProps
               const updatingStatus = updating?.id === appointment.id ? updating.status : null;
               const isCancelled = appointment.status === 'cancelled';
               const clientName = `${appointment.clientFirstName} ${appointment.clientLastName}`.trim();
-              const notes = contacts[appointment.id]?.notes;
-              const whatsappUrl = buildClientWhatsAppUrl(appointment, contacts[appointment.id]);
+              const contact = contacts[appointment.id];
+              const notes = contact?.notes;
+              const hasServiceCharge = !isCancelled && hasRecordedServicePayment(contact);
+              const whatsappUrl = buildClientWhatsAppUrl(appointment, contact);
 
               return (
                 <li key={appointment.id} className="flex items-center gap-2 px-2.5 py-1.5">
@@ -512,6 +596,25 @@ export default function AppointmentsTab({ data, settings }: AppointmentsTabProps
                         ) : (
                           'Confirmar'
                         )}
+                      </button>
+                    )}
+
+                    {appointment.status === 'confirmed' && (
+                      <button
+                        type="button"
+                        disabled={updating !== null}
+                        onClick={() => paymentEditor.open({ appointment, mode: 'charge' })}
+                        aria-label={`${hasServiceCharge ? 'Editar cobro' : 'Registrar cobro'} de ${clientName} (${appointment.startTime})`}
+                        title={hasServiceCharge ? 'Editar cobro' : 'Registrar cobro'}
+                        className={cn(
+                          'mr-0.5 inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition-colors disabled:pointer-events-none disabled:opacity-50',
+                          hasServiceCharge
+                            ? 'bg-confirmed-container text-confirmed hover:bg-confirmed-container/75'
+                            : 'bg-primary text-on-primary hover:bg-primary/90',
+                        )}
+                      >
+                        <Wallet aria-hidden="true" className="size-3" />
+                        {hasServiceCharge ? formatCurrency(contact?.servicePaidAmount) : 'Cobrar'}
                       </button>
                     )}
 
@@ -860,12 +963,21 @@ export default function AppointmentsTab({ data, settings }: AppointmentsTabProps
               contacts={contacts}
               updating={updating}
               onChangeStatus={(appointment, status) => void changeStatus(appointment, status)}
+              onOpenPayment={(appointment) => paymentEditor.open({ appointment, mode: 'charge' })}
               onEdit={(appointment) => editor.open({ appointment, date: appointment.date })}
               renderWhatsAppLink={(appointment) => renderWhatsAppLink(appointment, false)}
             />
           )}
         </div>
       )}
+
+      <BillingSummaryCard
+        overview={billingOverview}
+        monthDateKey={selectedDate}
+        todayKey={todayKey}
+        loading={!billingLoaded}
+        filteredEmployeeName={filteredEmployeeName}
+      />
 
       {editor.state && (
         <AppointmentEditor
@@ -877,6 +989,22 @@ export default function AppointmentsTab({ data, settings }: AppointmentsTabProps
           data={data}
           settings={settings}
           onSaved={handleSaved}
+        />
+      )}
+
+      {paymentEditor.state && (
+        <PaymentEditor
+          key={paymentEditor.state.key}
+          open={paymentEditor.state.open}
+          onClose={paymentEditor.close}
+          mode={paymentEditor.state.value.mode}
+          appointment={
+            appointments.find((entry) => entry.id === paymentEditor.state!.value.appointment.id)
+            ?? paymentEditor.state.value.appointment
+          }
+          billing={contacts[paymentEditor.state.value.appointment.id]}
+          hasExistingPrivateDoc={Boolean(contacts[paymentEditor.state.value.appointment.id])}
+          onSaved={handlePaymentSaved}
         />
       )}
     </div>

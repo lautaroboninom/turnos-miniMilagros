@@ -62,7 +62,7 @@ en Firebase Authentication → Settings → User actions ("Enable create (sign-u
 | --- | --- | --- |
 | `services` | Servicios, precio, duración, foto, empleada y lugar en la lista (`sortOrder`) | Pública |
 | `appointments` | Turnos (fecha, horario, nombre, estado, seña) | Pública (para calcular horarios libres) |
-| `appointmentPrivate` | Teléfono y notas internas de cada turno (mismo ID) | Solo panel |
+| `appointmentPrivate` | Teléfono, notas internas, señas cobradas y cobro real de cada turno (mismo ID) | Solo panel |
 | `employees` | Empleadas | Solo panel |
 | `settings/global` | Seña, WhatsApp, alias, horario de atención, galería y ajustes de la placa | Pública |
 

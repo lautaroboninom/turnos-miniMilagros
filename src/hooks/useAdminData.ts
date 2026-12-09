@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { collection, doc, getDoc, onSnapshot, query, setDoc, updateDoc, where } from 'firebase/firestore';
-import { db, getFirestoreErrorMessage, logFirestoreError, OperationType } from '../firebase';
+import { APPOINTMENT_PRIVATE_COLLECTION, db, getFirestoreErrorMessage, logFirestoreError, OperationType } from '../firebase';
 import { DEFAULT_EMPLOYEE_ID, DEFAULT_EMPLOYEE_NAME, type Appointment, type Employee, type Service } from '../types';
 import { getTodayDateKey, isValidDateKey, shiftDateKey } from '../lib/dates';
 import { DEFAULT_EMPLOYEE, withDefaultEmployee } from '../lib/employees';
 import { sortServices } from '../lib/services';
+import { normalizeAppointmentContact, type AppointmentContact } from './useAppointmentContacts';
 
 /** Días hacia atrás que el panel trae de entrada (el resto se pide al navegar a esas fechas). */
 const DEFAULT_HISTORY_DAYS = 30;
@@ -35,6 +36,8 @@ export function useAdminData(enabled: boolean) {
   const [servicesLoaded, setServicesLoaded] = useState(false);
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [appointmentsLoaded, setAppointmentsLoaded] = useState(false);
+  const [billingByAppointment, setBillingByAppointment] = useState<Record<string, AppointmentContact>>({});
+  const [billingLoadedSince, setBillingLoadedSince] = useState<string | null>(null);
   const [employees, setEmployees] = useState<Employee[]>([DEFAULT_EMPLOYEE]);
   const [dataError, setDataError] = useState('');
   // Fecha desde la que se escuchan los turnos, y desde la que ya llegaron.
@@ -92,6 +95,38 @@ export function useAdminData(enabled: boolean) {
     );
   }, [enabled, appointmentsSince, handleListenerError]);
 
+  // Cobros reales y señas desde `appointmentsSince`. Si las reglas nuevas todavía no están
+  // publicadas, registra el error en consola sin bloquear la agenda de turnos.
+  useEffect(() => {
+    if (!enabled) return undefined;
+
+    const since = appointmentsSince;
+    return onSnapshot(
+      query(collection(db, APPOINTMENT_PRIVATE_COLLECTION), where('lastBillingDate', '>=', since)),
+      (snapshot) => {
+        const nextBilling = Object.fromEntries(
+          snapshot.docs.map((entry) => [entry.id, normalizeAppointmentContact(entry.data())]),
+        );
+        setBillingByAppointment(nextBilling);
+        setBillingLoadedSince(since);
+
+        let earliestParentDate = since;
+        for (const record of Object.values(nextBilling)) {
+          if (record.appointmentDate && record.appointmentDate < earliestParentDate) {
+            earliestParentDate = record.appointmentDate;
+          }
+        }
+        if (earliestParentDate < since) {
+          setAppointmentsSince((current) => (earliestParentDate < current ? earliestParentDate : current));
+        }
+      },
+      (error) => {
+        logFirestoreError(error, OperationType.LIST, APPOINTMENT_PRIVATE_COLLECTION);
+        setBillingLoadedSince(since);
+      },
+    );
+  }, [enabled, appointmentsSince]);
+
   // En el orden elegido en el panel (el mismo de la web).
   const sortedServices = useMemo(() => sortServices(services), [services]);
 
@@ -103,6 +138,8 @@ export function useAdminData(enabled: boolean) {
     appointmentsLoaded,
     /** Los turnos de esta fecha en adelante ya están cargados (null mientras carga). */
     appointmentsLoadedSince,
+    billingByAppointment,
+    billingLoadedSince,
     ensureAppointmentsSince,
     employees,
     dataError,

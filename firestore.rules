@@ -32,6 +32,14 @@ service cloud.firestore {
     //   - clientPhone: string (optional) - Solo números, con código de país
     //   - notes: string (optional, ≤ 1000) - Notas internas
     //   - createdAt, updatedAt: string (optional) ISO 8601
+    //   - depositPaidAmount: number (optional, 0 a 1000000000) - Seña realmente cobrada
+    //   - depositPaidDate: string (optional) YYYY-MM-DD o '' - Fecha real de cobro de la seña
+    //   - servicePaidAmount: number | null (optional, 0 a 1000000000 o null) - Cobro real del turno
+    //   - servicePaidDate: string (optional) YYYY-MM-DD o '' - Fecha real de cobro del turno
+    //   - paymentAdjustment: string (optional) ['', 'normal', 'discount', 'pay_later', 'prior_debt']
+    //   - paymentNotes: string (optional, ≤ 300) - Aclaración del cobro o ajuste
+    //   - appointmentDate: string (optional) YYYY-MM-DD o '' - Fecha del turno asociado
+    //   - lastBillingDate: string (optional) YYYY-MM-DD o '' - Mayor fecha entre turno y cobros
     //
     // Collection: employees (solo admin)
     //   - name: string (required, ≤ 80)
@@ -132,11 +140,42 @@ service cloud.firestore {
     }
 
     function isValidAppointmentPrivate(data) {
-      return data.keys().hasOnly(['clientPhone', 'notes', 'createdAt', 'updatedAt']) &&
+      return data.keys().hasOnly([
+          'clientPhone',
+          'notes',
+          'createdAt',
+          'updatedAt',
+          'depositPaidAmount',
+          'depositPaidDate',
+          'servicePaidAmount',
+          'servicePaidDate',
+          'paymentAdjustment',
+          'paymentNotes',
+          'appointmentDate',
+          'lastBillingDate'
+        ]) &&
         (!data.keys().hasAny(['clientPhone']) || data.clientPhone == '' || isValidPhone(data.clientPhone)) &&
         (!data.keys().hasAny(['notes']) || (data.notes is string && data.notes.size() <= 1000)) &&
         (!data.keys().hasAny(['createdAt']) || data.createdAt is string) &&
-        (!data.keys().hasAny(['updatedAt']) || data.updatedAt is string);
+        (!data.keys().hasAny(['updatedAt']) || data.updatedAt is string) &&
+        (!data.keys().hasAny(['depositPaidAmount']) || (
+          data.depositPaidAmount is number &&
+          data.depositPaidAmount >= 0 &&
+          data.depositPaidAmount <= 1000000000
+        )) &&
+        (!data.keys().hasAny(['depositPaidDate']) || data.depositPaidDate == '' || isValidDateKey(data.depositPaidDate)) &&
+        (!data.keys().hasAny(['servicePaidAmount']) || data.servicePaidAmount == null || (
+          data.servicePaidAmount is number &&
+          data.servicePaidAmount >= 0 &&
+          data.servicePaidAmount <= 1000000000
+        )) &&
+        (!data.keys().hasAny(['servicePaidDate']) || data.servicePaidDate == '' || isValidDateKey(data.servicePaidDate)) &&
+        (!data.keys().hasAny(['paymentAdjustment']) || (
+          data.paymentAdjustment in ['', 'normal', 'discount', 'pay_later', 'prior_debt']
+        )) &&
+        (!data.keys().hasAny(['paymentNotes']) || (data.paymentNotes is string && data.paymentNotes.size() <= 300)) &&
+        (!data.keys().hasAny(['appointmentDate']) || data.appointmentDate == '' || isValidDateKey(data.appointmentDate)) &&
+        (!data.keys().hasAny(['lastBillingDate']) || data.lastBillingDate == '' || isValidDateKey(data.lastBillingDate));
     }
 
     function isValidPublicAppointmentPrivate(data) {
@@ -223,7 +262,7 @@ service cloud.firestore {
     }
 
     match /appointmentPrivate/{appointmentId} {
-      // Datos de contacto de la clienta: no tienen lectura pública.
+      // Datos privados de contacto y facturación del turno: no tienen lectura pública.
       allow read: if isAdmin();
       // Desde la reserva pública solo se puede agregar el teléfono de un turno pendiente que ya existe.
       allow create: if (isAdmin() && isValidAppointmentPrivate(request.resource.data))
