@@ -138,6 +138,8 @@ export default function AppointmentsTab({ data, settings }: AppointmentsTabProps
   const toast = useToast();
   const editor = useEditorState<EditorTarget>();
   const stripRef = useRef<HTMLDivElement>(null);
+  const calendarRef = useRef<HTMLDivElement>(null);
+  const scrollToCalendarRef = useRef(false);
   const [view, setView] = useState<CalendarView>(readStoredView);
   const [selectedDate, setSelectedDate] = useState(getTodayDateKey);
   const [expandedMonthDate, setExpandedMonthDate] = useState<string | null>(null);
@@ -246,6 +248,18 @@ export default function AppointmentsTab({ data, settings }: AppointmentsTabProps
     });
   }, [selectedDate, stripDateKeys, view]);
 
+  // Al saltar desde un día del mes a la vista Día, si la página quedó más abajo, volver al encabezado del día.
+  useEffect(() => {
+    if (!scrollToCalendarRef.current || isMonthView) return;
+    scrollToCalendarRef.current = false;
+
+    const calendar = calendarRef.current;
+    const headerHeight = document.querySelector('header')?.getBoundingClientRect().height ?? 0;
+    if (calendar && calendar.getBoundingClientRect().top < headerHeight) {
+      calendar.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    }
+  }, [isMonthView]);
+
   const changeDate = (nextDate: string) => {
     setSelectedDate(isValidDateKey(nextDate) ? nextDate : getTodayDateKey());
     setActionError('');
@@ -284,6 +298,13 @@ export default function AppointmentsTab({ data, settings }: AppointmentsTabProps
     if (isMonthView) {
       setExpandedMonthDate(dateKey);
     }
+  };
+
+  /** Abre la vista detallada por día en esa fecha (sin pisar la vista preferida guardada). */
+  const openDayView = (dateKey: string) => {
+    changeDate(dateKey);
+    scrollToCalendarRef.current = true;
+    setView('day');
   };
 
   const changeStatus = async (appointment: Appointment, status: Appointment['status']) => {
@@ -396,9 +417,17 @@ export default function AppointmentsTab({ data, settings }: AppointmentsTabProps
     return (
       <div>
         <div className="flex items-center gap-2">
-          <h3 id={headingId} className="min-w-0 flex-1 truncate font-sans text-xs font-semibold text-primary sm:text-[13px]">
-            {isDetailToday ? `Hoy, ${formatDateKeyLong(dateKey)}` : capitalize(formatDateKeyLong(dateKey))}
-            <span className="font-normal text-on-surface-variant"> · {compactSummary}</span>
+          <h3 id={headingId} className="min-w-0 flex-1 font-sans text-xs font-normal leading-snug text-on-surface-variant sm:text-[13px]">
+            <button
+              type="button"
+              onClick={() => openDayView(dateKey)}
+              title="Ver este día en detalle"
+              className="inline rounded font-semibold text-primary underline decoration-primary/45 underline-offset-2 transition-colors hover:text-primary/80 hover:decoration-primary"
+            >
+              {isDetailToday ? `Hoy, ${formatDateKeyLong(dateKey)}` : capitalize(formatDateKeyLong(dateKey))}
+              <ChevronRight aria-hidden="true" className="ml-0.5 inline size-3.5 -translate-y-px" />
+            </button>
+            <span className="whitespace-nowrap"> · {compactSummary}</span>
           </h3>
           <button
             type="button"
@@ -447,21 +476,26 @@ export default function AppointmentsTab({ data, settings }: AppointmentsTabProps
                     type="button"
                     onClick={() => editor.open({ appointment, date: appointment.date })}
                     title={notes ? `Notas: ${notes}` : 'Ver o editar turno'}
-                    className="min-w-0 flex-1 truncate rounded py-0.5 text-left text-xs transition-colors hover:text-primary sm:text-[13px]"
+                    className="min-w-0 flex-1 rounded text-left transition-colors hover:text-primary"
                   >
-                    <span className={cn('font-medium text-on-surface', isCancelled && 'text-on-surface-variant line-through')}>
+                    <span
+                      className={cn(
+                        'block truncate text-xs font-medium leading-tight text-on-surface sm:text-[13px]',
+                        isCancelled && 'text-on-surface-variant line-through',
+                      )}
+                    >
                       {clientName}
+                      {notes && (
+                        <StickyNote
+                          aria-label="Tiene notas"
+                          className="ml-1 inline size-3 -translate-y-px text-on-surface-variant/70"
+                        />
+                      )}
                     </span>
-                    <span className="text-on-surface-variant"> · {appointment.serviceName}</span>
-                    {showEmployee && (
-                      <span className="text-on-surface-variant/80"> · {resolveEmployeeName(employees, appointment)}</span>
-                    )}
-                    {notes && (
-                      <StickyNote
-                        aria-label="Tiene notas"
-                        className="ml-1 inline size-3 -translate-y-px text-on-surface-variant/70"
-                      />
-                    )}
+                    <span className="mt-0.5 block truncate text-[11px] leading-tight text-on-surface-variant sm:text-xs">
+                      {appointment.serviceName}
+                      {showEmployee ? ` · ${resolveEmployeeName(employees, appointment)}` : ''}
+                    </span>
                   </button>
 
                   <div className="flex shrink-0 items-center gap-0.5">
@@ -706,7 +740,7 @@ export default function AppointmentsTab({ data, settings }: AppointmentsTabProps
           </div>
         </Card>
       ) : (
-        <>
+        <div ref={calendarRef} className="scroll-mt-20 md:scroll-mt-32">
           <Card padding="none" className="mb-5 overflow-hidden">
             <div className="flex items-center gap-2 p-3 sm:p-4">
               <IconButton
@@ -830,7 +864,7 @@ export default function AppointmentsTab({ data, settings }: AppointmentsTabProps
               renderWhatsAppLink={(appointment) => renderWhatsAppLink(appointment, false)}
             />
           )}
-        </>
+        </div>
       )}
 
       {editor.state && (
