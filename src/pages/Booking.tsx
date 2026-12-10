@@ -52,7 +52,7 @@ import { getEmployeeIdWithFallback, getEmployeeNameWithFallback } from '../lib/e
 import { capitalize, formatCurrency, formatDuration } from '../lib/format';
 import { sortServices } from '../lib/services';
 import { getAvailabilityWindow, getContactWhatsAppPhone } from '../lib/studioSettings';
-import { cn } from '../lib/utils';
+import { centerInScroller, cn } from '../lib/utils';
 import {
   buildReservationMessage,
   buildWhatsAppRedirectPath,
@@ -281,10 +281,7 @@ export default function Booking() {
     const selectedButton = strip?.querySelector<HTMLElement>('[aria-pressed="true"]');
     if (!strip || !selectedButton) return;
 
-    strip.scrollTo({
-      left: selectedButton.offsetLeft - strip.clientWidth / 2 + selectedButton.clientWidth / 2,
-      behavior: 'smooth',
-    });
+    centerInScroller(strip, selectedButton);
   }, [selectedDateKey, step, loadState]);
 
   const selectDate = (dateKey: string) => {
@@ -505,37 +502,39 @@ export default function Booking() {
           <h1 className="font-serif text-3xl leading-tight text-primary">Elegí fecha y hora</h1>
 
           <div className="mb-6">
-            {isCombined ? (
-              <Card padding="none" className="mt-4 overflow-hidden">
-                <ul aria-label="Servicios elegidos" className="divide-y divide-outline-variant">
-                  {selectedServices.map((service) => (
-                    <li key={service.id} className="flex items-center gap-2 py-1.5 pl-4 pr-1.5">
-                      <div className="min-w-0 flex-1">
-                        <p className="text-[15px] font-medium leading-snug text-on-surface">{service.name}</p>
-                        <p className="text-[13px] text-on-surface-variant">
-                          {formatDuration(service.durationMinutes)} · {formatCurrency(service.price)}
-                        </p>
-                      </div>
+            {/* La misma tarjeta con uno o varios servicios: así se ve qué hay elegido y dónde sumar otro. */}
+            <Card padding="none" className="mt-4 overflow-hidden">
+              <ul
+                aria-label={isCombined ? 'Servicios elegidos' : 'Servicio elegido'}
+                className="divide-y divide-outline-variant"
+              >
+                {selectedServices.map((service) => (
+                  <li
+                    key={service.id}
+                    className={cn('flex min-h-14 items-center gap-2 py-1.5 pl-4', isCombined ? 'pr-1.5' : 'pr-4')}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[15px] font-medium leading-snug text-on-surface">{service.name}</p>
+                      <p className="text-[13px] text-on-surface-variant">
+                        {formatDuration(service.durationMinutes)} · {formatCurrency(service.price)}
+                      </p>
+                    </div>
+                    {/* Con un solo servicio no hay nada para quitar: se cambia volviendo a Servicios. */}
+                    {isCombined && (
                       <IconButton label={`Quitar ${service.name}`} icon={<X />} onClick={() => removeService(service.id)} />
-                    </li>
-                  ))}
-                </ul>
+                    )}
+                  </li>
+                ))}
+              </ul>
+              {isCombined && (
                 <p className="flex items-baseline justify-between gap-3 border-t border-outline-variant bg-surface-container-lowest px-4 py-3 text-sm">
                   <span className="text-on-surface-variant">
                     Todo en un turno · <span className="font-medium text-on-surface">{formatDuration(turn.durationMinutes)}</span>
                   </span>
                   <span className="shrink-0 font-semibold text-primary">{formatCurrency(turn.price)}</span>
                 </p>
-              </Card>
-            ) : (
-              <p className="mt-2 text-on-surface-variant">
-                <span className="font-medium text-on-surface">{turn.serviceName}</span>
-                {' · '}
-                {formatDuration(turn.durationMinutes)}
-                {' · '}
-                {formatCurrency(turn.price)}
-              </p>
-            )}
+              )}
+            </Card>
 
             {canAddService && (
               <Button variant="soft" size="sm" icon={<Plus />} className="mt-3" onClick={() => setAddingService(true)}>

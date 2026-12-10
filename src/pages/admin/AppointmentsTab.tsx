@@ -67,7 +67,7 @@ import {
 } from '../../lib/dates';
 import { getEmployeeIdWithFallback, resolveEmployeeName } from '../../lib/employees';
 import { capitalize, formatCurrency } from '../../lib/format';
-import { cn } from '../../lib/utils';
+import { centerInScroller, cn } from '../../lib/utils';
 import { buildClientMessage, buildWhatsAppWebUrl } from '../../lib/whatsapp';
 import type { Appointment, ClosedDay } from '../../types';
 import AppointmentEditor, { type AppointmentSavedResult } from './AppointmentEditor';
@@ -375,10 +375,7 @@ export default function AppointmentsTab({ data, autosave }: AppointmentsTabProps
     const selectedButton = strip?.querySelector<HTMLElement>('[aria-pressed="true"]');
     if (!strip || !selectedButton) return;
 
-    strip.scrollTo({
-      left: selectedButton.offsetLeft - strip.clientWidth / 2 + selectedButton.clientWidth / 2,
-      behavior: 'smooth',
-    });
+    centerInScroller(strip, selectedButton);
   }, [selectedDate, stripDateKeys, view]);
 
   // Al saltar desde un día del mes a la vista Día, si la página quedó más abajo, volver al encabezado del día.
