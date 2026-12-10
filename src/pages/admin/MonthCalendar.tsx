@@ -34,6 +34,8 @@ type MonthCalendarProps = {
   todayKey: string;
   /** Turnos ya filtrados por empleada. Los cancelados no se muestran en las celdas (liberan el horario). */
   appointments: Appointment[];
+  /** Fechas (YYYY-MM-DD) cerradas desde el panel para la agenda que se mira. */
+  closedDates: ReadonlySet<string>;
   loaded: boolean;
   onToggleDay: (dateKey: string) => void;
   renderDayDetail: (dateKey: string, headingId: string) => ReactNode;
@@ -45,6 +47,7 @@ export default function MonthCalendar({
   expandedDate,
   todayKey,
   appointments,
+  closedDates,
   loaded,
   onToggleDay,
   renderDayDetail,
@@ -119,7 +122,8 @@ export default function MonthCalendar({
                   : dayAppointments;
                 const isToday = dateKey === todayKey;
                 const isExpanded = dateKey === expandedDate;
-                const isClosed = !isBusinessDay(date);
+                const isDayOff = closedDates.has(dateKey);
+                const isClosed = isDayOff || !isBusinessDay(date);
                 const countLabel = !loaded
                   ? ''
                   : `: ${dayAppointments.length > 0 ? pluralize(dayAppointments.length, 'turno', 'turnos') : 'sin turnos'}${
@@ -134,7 +138,7 @@ export default function MonthCalendar({
                     aria-expanded={isExpanded}
                     aria-controls={isExpanded ? DETAIL_PANEL_ID : undefined}
                     aria-current={isToday ? 'date' : undefined}
-                    aria-label={`${capitalize(formatDateKeyLong(dateKey))}${isToday ? ' (hoy)' : ''}${countLabel}. ${
+                    aria-label={`${capitalize(formatDateKeyLong(dateKey))}${isToday ? ' (hoy)' : ''}${isDayOff ? ', cerrado' : ''}${countLabel}. ${
                       isExpanded ? 'Ocultar turnos del día' : 'Ver turnos del día'
                     }`}
                     className={cn(
@@ -163,6 +167,15 @@ export default function MonthCalendar({
                         {dayNumber}
                       </span>
                     </span>
+
+                    {isDayOff && (
+                      <span
+                        aria-hidden="true"
+                        className="rounded-[0.3rem] bg-warning-container px-0.5 text-center text-[10px] font-semibold leading-tight text-warning sm:px-1 sm:text-[11px]"
+                      >
+                        Cerrado
+                      </span>
+                    )}
 
                     {dayAppointments.length > 0 && (
                       <span aria-hidden="true" className="flex min-w-0 flex-col gap-0.5">

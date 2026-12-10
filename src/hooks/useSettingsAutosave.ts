@@ -21,6 +21,9 @@ export type SettingsAutosaveStatus =
   | 'invalid'
   | 'error';
 
+/** Resultado de guardar ya un cambio puntual; `errorMessage` viene vacío si se guardó. */
+export type SettingsCommitResult = { saved: boolean; errorMessage: string };
+
 const settingsRef = () => doc(db, 'settings', 'global');
 
 /**
@@ -46,6 +49,7 @@ export function useSettingsAutosave(enabled: boolean) {
   const savedKeyRef = useRef<string | null>(null);
   const savingRef = useRef(false);
   const queuedRef = useRef(false);
+  const saveErrorRef = useRef('');
 
   const markLoaded = (value: boolean) => {
     loadedRef.current = value;
@@ -126,14 +130,17 @@ export function useSettingsAutosave(enabled: boolean) {
     markSavedKey(key);
     setFailedKey(null);
     setSaveError('');
+    saveErrorRef.current = '';
 
     try {
       await setDoc(settingsRef(), buildSettingsDocument(current));
       setLastSavedAt(Date.now());
     } catch (error) {
+      const message = getFirestoreErrorMessage(error, 'No se pudieron guardar los cambios. Revisá la conexión.');
       markSavedKey(previousKey);
       setFailedKey(key);
-      setSaveError(getFirestoreErrorMessage(error, 'No se pudieron guardar los cambios. Revisá la conexión.'));
+      setSaveError(message);
+      saveErrorRef.current = message;
       logFirestoreError(error, OperationType.WRITE, 'settings/global');
     } finally {
       markSaving(false);
@@ -207,6 +214,37 @@ export function useSettingsAutosave(enabled: boolean) {
     setDraftState((previous) => updater(previous));
   }, []);
 
+  /**
+   * Aplica un cambio puntual y lo guarda ya, sin la demora del autoguardado
+   * (ej.: cerrar un día desde Turnos). Avisa si quedó guardado o por qué no.
+   */
+  const commitDraft = useCallback(async (
+    updater: (previous: StudioSettings) => StudioSettings,
+  ): Promise<SettingsCommitResult> => {
+    if (!loadedRef.current) {
+      return { saved: false, errorMessage: 'Los ajustes todavía se están cargando. Probá de nuevo en un momento.' };
+    }
+
+    const next = updater(draftRef.current);
+    draftRef.current = next;
+    setDraftState(next);
+
+    await saveRef.current();
+    // Si había otro guardado en curso, este quedó en cola: se espera a que termine.
+    while (savingRef.current || queuedRef.current) {
+      await new Promise((resolve) => { window.setTimeout(resolve, 100); });
+    }
+
+    if (getSettingsKey(draftRef.current) === savedKeyRef.current) return { saved: true, errorMessage: '' };
+
+    return {
+      saved: false,
+      errorMessage: getSettingsIssues(draftRef.current).errors.length > 0
+        ? 'Hay datos para revisar en Ajustes. Corregilos y probá de nuevo.'
+        : saveErrorRef.current || 'No se pudieron guardar los cambios. Revisá la conexión.',
+    };
+  }, []);
+
   const retry = useCallback(() => {
     if (!loadedRef.current) {
       // Falló la carga inicial: se vuelve a escuchar el documento.
@@ -239,6 +277,7 @@ export function useSettingsAutosave(enabled: boolean) {
   return {
     draft,
     updateDraft,
+    commitDraft,
     loaded,
     status,
     errorMessage: loadError || saveError,

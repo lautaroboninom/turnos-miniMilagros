@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   addMinutesToTime,
+  buildShareWeekAvailability,
   findOverlappingAppointment,
   getAvailableSlotsForDate,
   getSlotStatus,
+  isOpenDay,
   isValidTimeValue,
   normalizeShareSlotTimes,
   SHARE_SLOT_TIMES,
@@ -117,6 +119,38 @@ describe('getAvailableSlotsForDate', () => {
 
   it('no ofrece nada el domingo', () => {
     expect(getAvailableSlotsForDate(SUNDAY, 30, [], WINDOW)).toEqual([]);
+  });
+
+  it('no ofrece nada en un día cerrado desde el panel', () => {
+    const window = { ...WINDOW, closedDates: ['2026-12-08'] };
+
+    expect(getAvailableSlotsForDate(TUESDAY, 30, [], window)).toEqual([]);
+    expect(getAvailableSlotsForDate(MONDAY, 30, [], window)[0]).toBe('09:00');
+  });
+});
+
+describe('días cerrados', () => {
+  const window = { ...WINDOW, closedDates: ['2026-12-08'] };
+
+  it('isOpenDay distingue domingos, días cerrados y días normales', () => {
+    expect(isOpenDay(TUESDAY, window)).toBe(false);
+    expect(isOpenDay(SUNDAY, window)).toBe(false);
+    expect(isOpenDay(MONDAY, window)).toBe(true);
+    expect(isOpenDay(TUESDAY, WINDOW)).toBe(true);
+    expect(isOpenDay(TUESDAY)).toBe(true);
+  });
+
+  it('getSlotStatus marca cerrados todos los horarios de ese día', () => {
+    expect(getSlotStatus(TUESDAY, '10:00', 30, [], window)).toBe('closed');
+    expect(getSlotStatus(MONDAY, '10:00', 30, [], window)).toBe('free');
+  });
+
+  it('la placa de la semana marca el día como cerrado', () => {
+    const week = buildShareWeekAvailability(MONDAY, 30, [], ['10:00'], window);
+
+    expect(week.map((day) => day.closed)).toEqual([false, true, false, false, false, false]);
+    expect(week[1].slots).toEqual([{ time: '10:00', status: 'closed' }]);
+    expect(week[2].slots).toEqual([{ time: '10:00', status: 'free' }]);
   });
 });
 

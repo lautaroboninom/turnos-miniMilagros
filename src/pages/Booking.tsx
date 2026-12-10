@@ -21,9 +21,11 @@ import {
   getAvailableSlotsForDate,
   getSlotStatus,
   isBusinessDay,
+  isOpenDay,
   type AvailabilityWindow,
   type OverlapAppointment,
 } from '../lib/availability';
+import { getClosedDatesForEmployee } from '../lib/closedDays';
 import { formatDateLong, getDateKey, getTodayDateKey, parseDateKey } from '../lib/dates';
 import { getEmployeeIdWithFallback, getEmployeeNameWithFallback } from '../lib/employees';
 import { capitalize, formatCurrency, formatDuration } from '../lib/format';
@@ -44,6 +46,7 @@ const MAX_CLIENT_NAME_LENGTH = 50;
 const MAX_CLIENT_PHONE_LENGTH = 25;
 const PHONE_ERROR_MESSAGE = 'Revisá el número: tiene que incluir el código de área.';
 const SLOT_TAKEN_MESSAGE = 'Ese horario se acaba de ocupar. Elegí otro, por favor.';
+const DAY_CLOSED_MESSAGE = 'Ese día ya no tiene turnos disponibles. Elegí otra fecha, por favor.';
 
 type LoadState = 'loading' | 'ready' | 'error';
 
@@ -138,10 +141,19 @@ export default function Booking() {
   const bookableService = isBookableService(service) ? service : null;
   const settingsReady = settingsStatus === 'ready';
   const { startTime: windowStart, endTime: windowEnd } = getAvailabilityWindow(settings);
+  // Días que el estudio (o quien atiende este servicio) cerró desde el panel.
+  const closedDatesKey = getClosedDatesForEmployee(
+    settings.closedDays,
+    getEmployeeIdWithFallback(bookableService),
+  ).join(',');
   // Depende de los valores (no del objeto) para no re-suscribirse con cada snapshot.
   const availabilityWindow = useMemo<AvailabilityWindow>(
-    () => ({ startTime: windowStart, endTime: windowEnd }),
-    [windowStart, windowEnd],
+    () => ({
+      startTime: windowStart,
+      endTime: windowEnd,
+      closedDates: closedDatesKey ? closedDatesKey.split(',') : [],
+    }),
+    [windowStart, windowEnd, closedDatesKey],
   );
 
   // Disponibilidad en vivo del día elegido: si alguien reserva, el horario desaparece.
@@ -149,7 +161,7 @@ export default function Booking() {
     if (!bookableService || !settingsReady) return undefined;
 
     const date = parseDateKey(selectedDateKey);
-    if (!isBusinessDay(date)) {
+    if (!isOpenDay(date, availabilityWindow)) {
       setSlotsState({ dateKey: selectedDateKey, status: 'ready', slots: [] });
       return undefined;
     }
@@ -187,9 +199,9 @@ export default function Booking() {
     setSelectedTime(null);
     if (step === 2) {
       setStep(1);
-      setNotice(SLOT_TAKEN_MESSAGE);
+      setNotice(isOpenDay(parseDateKey(selectedDateKey), availabilityWindow) ? SLOT_TAKEN_MESSAGE : DAY_CLOSED_MESSAGE);
     }
-  }, [booking, selectedTime, slotsReady, slotsState.slots, step]);
+  }, [booking, selectedTime, slotsReady, slotsState.slots, step, selectedDateKey, availabilityWindow]);
 
   // Primera carga: avanzar solo hasta el primer día con horarios libres.
   useEffect(() => {
@@ -201,17 +213,27 @@ export default function Booking() {
     }
 
     const currentIndex = stripDates.findIndex((date) => getDateKey(date) === selectedDateKey);
-    const nextBusinessDate = stripDates.slice(currentIndex + 1).find(isBusinessDay);
+    const nextOpenDate = stripDates.slice(currentIndex + 1).find((date) => isOpenDay(date, availabilityWindow));
 
-    if (nextBusinessDate) {
-      setSelectedDateKey(getDateKey(nextBusinessDate));
+    if (nextOpenDate) {
+      setSelectedDateKey(getDateKey(nextOpenDate));
       return;
     }
 
     setAutoSelectingDate(false);
     setNoAvailabilityInRange(true);
-    setSelectedDateKey(firstBusinessDateKey);
-  }, [autoSelectingDate, slotsReady, slotsState.slots, selectedDateKey, stripDates, firstBusinessDateKey]);
+    setSelectedDateKey(
+      getDateKey(stripDates.find((date) => isOpenDay(date, availabilityWindow)) ?? parseDateKey(firstBusinessDateKey)),
+    );
+  }, [
+    autoSelectingDate,
+    slotsReady,
+    slotsState.slots,
+    selectedDateKey,
+    stripDates,
+    firstBusinessDateKey,
+    availabilityWindow,
+  ]);
 
   const loadState: LoadState = serviceState === 'error' || settingsStatus === 'error'
     ? 'error'
@@ -278,7 +300,7 @@ export default function Booking() {
       if (conflict || slotStatus !== 'free') {
         setSelectedTime(null);
         setStep(1);
-        setNotice(SLOT_TAKEN_MESSAGE);
+        setNotice(isOpenDay(date, availabilityWindow) ? SLOT_TAKEN_MESSAGE : DAY_CLOSED_MESSAGE);
         setBooking(false);
         return;
       }
@@ -414,7 +436,7 @@ export default function Booking() {
               {stripDates.map((date) => {
                 const dateKey = getDateKey(date);
                 const isSelected = dateKey === selectedDateKey;
-                const isClosed = !isBusinessDay(date);
+                const isClosed = !isOpenDay(date, availabilityWindow);
                 const isToday = dateKey === todayKey;
 
                 return (
@@ -438,7 +460,7 @@ export default function Booking() {
                       {format(date, 'EEE', { locale: es }).replace('.', '')}
                     </span>
                     <span className="mt-0.5 font-serif text-xl leading-none">{format(date, 'd')}</span>
-                    <span className="mt-1 h-3 text-[10px] leading-3">{isToday ? 'Hoy' : isClosed ? 'Cerrado' : ''}</span>
+                    <span className="mt-1 h-3 text-[10px] leading-3">{isClosed ? 'Cerrado' : isToday ? 'Hoy' : ''}</span>
                   </button>
                 );
               })}

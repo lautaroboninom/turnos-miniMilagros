@@ -20,6 +20,7 @@ import {
   slotFitsWithinAvailabilityWindow,
 } from '../../lib/availability';
 import { buildBillingFirestoreFields, hasRecordedDeposit, hasRecordedServicePayment, MAX_BILLING_AMOUNT } from '../../lib/billing';
+import { isDayClosed } from '../../lib/closedDays';
 import { getTodayDateKey, isValidDateKey, parseDateKey } from '../../lib/dates';
 import { getEmployeeIdWithFallback, getEmployeeNameWithFallback } from '../../lib/employees';
 import { formatCurrency, formatDuration, parseLocalizedNumber, roundCurrency } from '../../lib/format';
@@ -221,10 +222,13 @@ export default function AppointmentEditor({
     : null;
   const availabilityWindow = getAvailabilityWindow(settings);
   const { startTime: windowStart, endTime: windowEnd } = availabilityWindow;
+  // Día cerrado desde el panel (para todo el estudio o para la empleada elegida).
+  const draftDayClosed = isValidDateKey(draft.date) && isDayClosed(settings.closedDays, draft.date, draft.employeeId);
 
   // Horarios libres de la empleada ese día, para elegir con un toque.
   const freeSlots = useMemo(() => {
     if (!draftDuration || !isValidDateKey(draft.date)) return null;
+    if (draftDayClosed) return [];
 
     const dayAppointments = appointments.filter((entry) => (
       entry.date === draft.date
@@ -238,7 +242,7 @@ export default function AppointmentEditor({
       dayAppointments,
       { startTime: windowStart, endTime: windowEnd },
     );
-  }, [appointments, appointment?.id, draft.date, draft.employeeId, draftDuration, windowStart, windowEnd]);
+  }, [appointments, appointment?.id, draft.date, draft.employeeId, draftDuration, draftDayClosed, windowStart, windowEnd]);
 
   const phoneValue = draft.clientPhone.trim();
   const phoneInvalid = phoneValue !== '' && !isValidClientPhone(phoneValue);
@@ -398,9 +402,11 @@ export default function AppointmentEditor({
       if (scheduleChanged) {
         const scheduleWarning = !isBusinessDay(parseDateKey(date))
           ? 'El turno cae domingo, y el estudio está cerrado.'
-          : !slotFitsWithinAvailabilityWindow(startTime, durationMinutes, availabilityWindow)
-            ? `El turno queda fuera del horario de atención (${availabilityWindow.startTime} a ${availabilityWindow.endTime}).`
-            : '';
+          : isDayClosed(settings.closedDays, date, employee.id)
+            ? 'El turno cae en un día cerrado: la web no ofrece turnos ese día.'
+            : !slotFitsWithinAvailabilityWindow(startTime, durationMinutes, availabilityWindow)
+              ? `El turno queda fuera del horario de atención (${availabilityWindow.startTime} a ${availabilityWindow.endTime}).`
+              : '';
 
         if (scheduleWarning) {
           const proceed = await confirm({
@@ -651,7 +657,9 @@ export default function AppointmentEditor({
               <p className="text-sm text-on-surface-variant">
                 {isValidDateKey(draft.date) && !isBusinessDay(parseDateKey(draft.date))
                   ? 'Los domingos el estudio está cerrado. Igual podés escribir una hora.'
-                  : 'No quedan horarios libres ese día. Igual podés escribir una hora.'}
+                  : draftDayClosed
+                    ? 'Ese día está cerrado. Igual podés escribir una hora.'
+                    : 'No quedan horarios libres ese día. Igual podés escribir una hora.'}
               </p>
             )}
           </div>

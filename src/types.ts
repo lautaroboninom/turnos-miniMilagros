@@ -85,6 +85,12 @@ export interface GalleryImage {
 
 export type ShareBackgroundImageSourceType = 'library' | 'url' | 'upload';
 
+/** Día sin atención: la web no ofrece turnos. Sin `employeeId` vale para todo el estudio. */
+export interface ClosedDay {
+  date: string; // YYYY-MM-DD
+  employeeId?: string;
+}
+
 export interface StudioSettings {
   depositAmount: number;
   updatedAt: string;
@@ -92,6 +98,8 @@ export interface StudioSettings {
   shareSlotTimes?: string[];
   availabilityStartTime?: string;
   availabilityEndTime?: string;
+  /** Días cerrados puntuales (además de los domingos), elegidos desde Turnos. */
+  closedDays?: ClosedDay[];
   shareBackgroundImageUrl?: string;
   shareBackgroundImageSourceType?: ShareBackgroundImageSourceType;
   shareBackgroundImageStoragePath?: string;

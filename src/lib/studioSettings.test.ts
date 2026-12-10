@@ -6,6 +6,7 @@ import {
   DEFAULT_WHATSAPP_PHONE,
   getAvailabilityWindow,
   getContactWhatsAppPhone,
+  getEmployeeAvailabilityWindow,
   getSettingsIssues,
   getSettingsKey,
   normalizeStudioSettings,
@@ -96,6 +97,35 @@ describe('buildSettingsDocument', () => {
   it('permite una galería vacía', () => {
     expect(buildSettingsDocument(baseSettings({ galleryImages: [] })).galleryImages).toEqual([]);
   });
+
+  it('guarda los días cerrados solo si hay alguno (sin cierres pasa las reglas viejas)', () => {
+    expect(buildSettingsDocument(baseSettings())).not.toHaveProperty('closedDays');
+    expect(buildSettingsDocument(baseSettings({ closedDays: [] }))).not.toHaveProperty('closedDays');
+
+    const document = buildSettingsDocument(baseSettings({
+      closedDays: [{ date: '2026-12-26', employeeId: 'ana' }, { date: '2026-12-24' }, { date: '2026-12-24' }],
+    }));
+
+    expect(document.closedDays).toEqual([{ date: '2026-12-24' }, { date: '2026-12-26', employeeId: 'ana' }]);
+  });
+});
+
+describe('getEmployeeAvailabilityWindow', () => {
+  it('suma al horario los días cerrados del estudio y de esa empleada', () => {
+    const settings = baseSettings({
+      availabilityStartTime: '09:00',
+      availabilityEndTime: '18:00',
+      closedDays: [{ date: '2026-12-24' }, { date: '2026-12-26', employeeId: 'ana' }],
+    });
+
+    expect(getEmployeeAvailabilityWindow(settings, 'ana')).toEqual({
+      startTime: '09:00',
+      endTime: '18:00',
+      closedDates: ['2026-12-24', '2026-12-26'],
+    });
+    expect(getEmployeeAvailabilityWindow(settings, 'milagros').closedDates).toEqual(['2026-12-24']);
+    expect(getEmployeeAvailabilityWindow(null, 'milagros').closedDates).toEqual([]);
+  });
 });
 
 describe('getSettingsKey', () => {
@@ -105,6 +135,11 @@ describe('getSettingsKey', () => {
 
   it('cambia si cambia el contenido', () => {
     expect(getSettingsKey(baseSettings())).not.toBe(getSettingsKey(baseSettings({ depositAmount: 6000 })));
+  });
+
+  it('cambia al cerrar un día y no distingue una lista vacía de una ausente', () => {
+    expect(getSettingsKey(baseSettings())).not.toBe(getSettingsKey(baseSettings({ closedDays: [{ date: '2026-12-24' }] })));
+    expect(getSettingsKey(baseSettings())).toBe(getSettingsKey(baseSettings({ closedDays: [] })));
   });
 });
 

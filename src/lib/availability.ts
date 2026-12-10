@@ -15,6 +15,8 @@ export type ShareSlotStatus = 'free' | 'booked' | 'past' | 'closed';
 export interface AvailabilityWindow {
   startTime: string;
   endTime: string;
+  /** Fechas (YYYY-MM-DD) sin atención para la agenda que se mira, además de los domingos. */
+  closedDates?: readonly string[];
 }
 
 export const DEFAULT_AVAILABILITY_WINDOW: AvailabilityWindow = {
@@ -34,12 +36,22 @@ export interface ShareSlot {
 export interface ShareDayAvailability {
   date: Date;
   dateKey: string;
+  /** Ese día no se atiende (se cerró desde el panel). */
+  closed: boolean;
   slots: ShareSlot[];
 }
 
 export const BLOCKING_STATUSES: Appointment['status'][] = ['pending', 'confirmed'];
 
 export const isBusinessDay = (date: Date) => getDay(date) !== 0;
+
+/** ¿Se atiende ese día? No es domingo ni se cerró desde el panel. */
+export const isOpenDay = (
+  date: Date,
+  availabilityWindow: AvailabilityWindow = DEFAULT_AVAILABILITY_WINDOW,
+) => (
+  isBusinessDay(date) && !availabilityWindow.closedDates?.includes(getDateKey(date))
+);
 
 export const isBlockingAppointment = (appointment: AvailabilityAppointment) => (
   BLOCKING_STATUSES.includes(appointment.status)
@@ -171,7 +183,7 @@ export const getSlotStatus = (
   appointments: AvailabilityAppointment[],
   availabilityWindow: AvailabilityWindow = DEFAULT_AVAILABILITY_WINDOW,
 ): ShareSlotStatus => {
-  if (!isBusinessDay(date) || !slotFitsWithinAvailabilityWindow(startTime, durationMinutes, availabilityWindow)) {
+  if (!isOpenDay(date, availabilityWindow) || !slotFitsWithinAvailabilityWindow(startTime, durationMinutes, availabilityWindow)) {
     return 'closed';
   }
 
@@ -244,6 +256,7 @@ export const buildShareWeekAvailability = (
     return {
       date,
       dateKey: getDateKey(date),
+      closed: !isOpenDay(date, availabilityWindow),
       slots: getShareSlotsForDate(date, durationMinutes, appointments, slotTimes, availabilityWindow),
     };
   })

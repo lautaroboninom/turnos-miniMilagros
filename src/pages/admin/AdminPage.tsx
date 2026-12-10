@@ -112,7 +112,7 @@ function AdminWorkspace() {
       onLogout={() => void handleLogout()}
       loggingOut={loggingOut}
     >
-      {tab === 'turnos' && <AppointmentsTab data={data} settings={autosave.draft} />}
+      {tab === 'turnos' && <AppointmentsTab data={data} autosave={autosave} />}
       {tab === 'compartir' && <ShareTab data={data} autosave={autosave} onEditHours={() => changeTab('ajustes')} />}
       {tab === 'servicios' && <ServicesTab data={data} settings={autosave.draft} />}
       {tab === 'empleadas' && <EmployeesTab data={data} />}

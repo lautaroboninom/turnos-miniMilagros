@@ -35,7 +35,7 @@ import {
 } from '../../lib/images';
 import {
   formatShareTimeLabel,
-  getAvailabilityWindow,
+  getEmployeeAvailabilityWindow,
   MAX_SHARE_BACKGROUND_OVERLAY_OPACITY,
   normalizeShareBackgroundOverlayOpacity,
 } from '../../lib/studioSettings';
@@ -118,10 +118,11 @@ export default function ShareTab({ data, autosave, onEditHours }: ShareTabProps)
   );
 
   const slotTimes = useMemo(() => normalizeShareSlotTimes(settings.shareSlotTimes), [settings.shareSlotTimes]);
-  const { availabilityStartTime, availabilityEndTime } = settings;
+  const { availabilityStartTime, availabilityEndTime, closedDays } = settings;
+  // Horario de atención y días cerrados de la empleada cuya agenda muestra la placa.
   const availabilityWindow = useMemo(
-    () => getAvailabilityWindow({ availabilityStartTime, availabilityEndTime }),
-    [availabilityStartTime, availabilityEndTime],
+    () => getEmployeeAvailabilityWindow({ availabilityStartTime, availabilityEndTime, closedDays }, activeEmployeeId),
+    [availabilityStartTime, availabilityEndTime, closedDays, activeEmployeeId],
   );
 
   const weekAvailability = useMemo(

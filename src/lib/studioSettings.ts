@@ -14,6 +14,7 @@ import {
   normalizeShareSlotTimes,
   type AvailabilityWindow,
 } from './availability';
+import { getClosedDatesForEmployee, normalizeClosedDays } from './closedDays';
 import { isValidHttpUrl } from './images';
 import { isValidWhatsAppPhone, normalizeWhatsAppPhone } from './whatsapp';
 
@@ -37,6 +38,7 @@ export const DEFAULT_STUDIO_SETTINGS: StudioSettings = {
   shareSlotTimes: [...SHARE_SLOT_TIMES],
   availabilityStartTime: BUSINESS_START_TIME,
   availabilityEndTime: BUSINESS_END_TIME,
+  closedDays: [],
   shareBackgroundImageUrl: '',
   shareBackgroundImageSourceType: undefined,
   shareBackgroundImageStoragePath: '',
@@ -163,6 +165,7 @@ export const normalizeStudioSettings = (
     shareSlotTimes: normalizeShareSlotTimes(source?.shareSlotTimes),
     availabilityStartTime: availabilityWindowIsValid ? availabilityStartTime : BUSINESS_START_TIME,
     availabilityEndTime: availabilityWindowIsValid ? availabilityEndTime : BUSINESS_END_TIME,
+    closedDays: normalizeClosedDays(source?.closedDays),
     shareBackgroundImageUrl,
     shareBackgroundImageSourceType,
     shareBackgroundImageStoragePath,
@@ -189,6 +192,15 @@ export const getAvailabilityWindow = (
     endTime: normalized.availabilityEndTime || BUSINESS_END_TIME,
   };
 };
+
+/** Horario de atención más los días cerrados que le tocan a esa empleada. */
+export const getEmployeeAvailabilityWindow = (
+  source: Partial<StudioSettings> | null | undefined,
+  employeeId: string,
+): AvailabilityWindow => ({
+  ...getAvailabilityWindow(source),
+  closedDates: getClosedDatesForEmployee(normalizeClosedDays(source?.closedDays), employeeId),
+});
 
 /** WhatsApp del estudio listo para usar (con respaldo si el guardado no es válido). */
 export const getContactWhatsAppPhone = (source?: Partial<StudioSettings> | null) => {
@@ -224,6 +236,12 @@ export const buildSettingsDocument = (source: Partial<StudioSettings>): StudioSe
     if (normalized.shareBackgroundImageStoragePath) {
       document.shareBackgroundImageStoragePath = normalized.shareBackgroundImageStoragePath;
     }
+  }
+
+  // Solo se guarda si hay algún día cerrado: así, sin cierres, el documento sigue
+  // pasando las reglas publicadas antes de que existiera este campo.
+  if (normalized.closedDays && normalized.closedDays.length > 0) {
+    document.closedDays = normalized.closedDays;
   }
 
   return document;

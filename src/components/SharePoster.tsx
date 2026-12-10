@@ -108,7 +108,9 @@ export default function SharePoster({
               className={cn('font-serif leading-[1.16] text-white', compact ? 'text-[18px]' : 'text-[21px]')}
             >
               <span>{capitalize(format(day.date, 'EEEE', { locale: es }))}</span>{' '}
-              {day.slots.length > 0 ? (
+              {day.closed ? (
+                <span className="italic text-white/60">cerrado</span>
+              ) : day.slots.length > 0 ? (
                 day.slots.map((slot, index) => (
                   <span key={slot.time}>
                     {index > 0 && <span className="mx-1 text-white/80">/</span>}

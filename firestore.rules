@@ -50,6 +50,8 @@ service cloud.firestore {
     //   - galleryImages: list (required, 0 a 20) [{src, alt}] - "Nuestros trabajos"
     //   - shareSlotTimes: list (optional, 1 a 8) ['08:00', ...] - Horarios de la placa
     //   - availabilityStartTime, availabilityEndTime: string (optional) HH:mm
+    //   - closedDays: list (optional, 0 a 200) [{date, employeeId?}] - Días sin atención;
+    //     sin employeeId vale para todo el estudio
     //   - shareBackgroundImageUrl: string (optional)
     //   - shareBackgroundImageSourceType: string (optional) ['library', 'url', 'upload']
     //   - shareBackgroundImageStoragePath: string (optional)
@@ -198,6 +200,7 @@ service cloud.firestore {
           'shareSlotTimes',
           'availabilityStartTime',
           'availabilityEndTime',
+          'closedDays',
           'shareBackgroundImageUrl',
           'shareBackgroundImageSourceType',
           'shareBackgroundImageStoragePath',
@@ -217,6 +220,10 @@ service cloud.firestore {
         )) &&
         (!data.keys().hasAny(['availabilityStartTime']) || isValidTimeValue(data.availabilityStartTime)) &&
         (!data.keys().hasAny(['availabilityEndTime']) || isValidTimeValue(data.availabilityEndTime)) &&
+        (!data.keys().hasAny(['closedDays']) || (
+          data.closedDays is list &&
+          data.closedDays.size() <= 200
+        )) &&
         (!data.keys().hasAny(['shareBackgroundImageUrl']) || (
           data.shareBackgroundImageUrl is string &&
           data.shareBackgroundImageUrl.size() <= 2000
