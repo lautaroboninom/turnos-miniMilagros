@@ -37,6 +37,7 @@ import { db, getFirestoreErrorMessage, logFirestoreError, OperationType } from '
 import type { AdminData } from '../../hooks/useAdminData';
 import { useAppointmentContacts, type AppointmentContact } from '../../hooks/useAppointmentContacts';
 import type { SettingsAutosave } from '../../hooks/useSettingsAutosave';
+import { getAppointmentServiceNames } from '../../lib/appointmentServices';
 import { findOverlappingAppointment, isBusinessDay, isValidTimeValue } from '../../lib/availability';
 import {
   closeDay,
@@ -606,6 +607,7 @@ export default function AppointmentsTab({ data, autosave }: AppointmentsTabProps
     return buildWhatsAppWebUrl(contact.clientPhone, buildClientMessage({
       clientFirstName: appointment.clientFirstName,
       serviceName: appointment.serviceName,
+      serviceNames: getAppointmentServiceNames(appointment),
       dateLabel: formatDateKeyLong(appointment.date),
       startTime: appointment.startTime,
       status: appointment.status,

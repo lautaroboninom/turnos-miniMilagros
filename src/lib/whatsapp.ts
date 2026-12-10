@@ -31,10 +31,18 @@ export const buildWhatsAppRedirectPath = (phone: string, text: string) => {
   return `/redirigir-whatsapp?${search.toString()}`;
 };
 
+/** Un renglón por servicio: en un turno combinado se leen mejor que el nombre unido. */
+const buildServiceLines = (serviceName: string, serviceNames?: readonly string[]) => {
+  const names = (serviceNames ?? []).map((name) => name.trim()).filter(Boolean);
+  return (names.length > 1 ? names : [serviceName.trim()]).map((name) => `✨ *${name}*`);
+};
+
 export type ReservationMessageInput = {
   clientName: string;
   clientPhone?: string;
   serviceName: string;
+  /** Un nombre por servicio, si el turno combina varios. */
+  serviceNames?: readonly string[];
   employeeName?: string;
   dateLabel: string;
   startTime: string;
@@ -53,6 +61,7 @@ export const buildReservationMessage = ({
   clientName,
   clientPhone,
   serviceName,
+  serviceNames,
   employeeName,
   dateLabel,
   startTime,
@@ -65,7 +74,7 @@ export const buildReservationMessage = ({
   const timeRange = hasDuration ? `${startTime} a ${addMinutesToTime(startTime, durationMinutes)} hs` : `${startTime} hs`;
 
   const details = [
-    `✨ *${serviceName.trim()}*`,
+    ...buildServiceLines(serviceName, serviceNames),
     `📅 *${capitalize(dateLabel.trim())}*`,
     `⏰ *${timeRange}*`,
   ];
@@ -129,6 +138,8 @@ export const toWhatsAppNumber = (value: unknown) => {
 export type ClientMessageInput = {
   clientFirstName: string;
   serviceName: string;
+  /** Un nombre por servicio, si el turno combina varios. */
+  serviceNames?: readonly string[];
   dateLabel: string;
   startTime: string;
   status: 'pending' | 'confirmed' | 'cancelled';
@@ -143,6 +154,7 @@ export type ClientMessageInput = {
 export const buildClientMessage = ({
   clientFirstName,
   serviceName,
+  serviceNames,
   dateLabel,
   startTime,
   status,
@@ -163,7 +175,7 @@ export const buildClientMessage = ({
   }
 
   const details = [
-    `✨ *${service}*`,
+    ...buildServiceLines(service, serviceNames),
     `📅 *${capitalize(date)}*`,
     `⏰ *${startTime} hs*`,
   ];

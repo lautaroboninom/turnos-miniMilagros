@@ -2,10 +2,21 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { addDays, format, startOfToday } from 'date-fns';
 import { es } from 'date-fns/locale';
-import { collection, doc, getDoc, getDocs, onSnapshot, query, where } from 'firebase/firestore';
-import { ArrowLeft, CalendarDays, Clock, RotateCcw, Send, Sparkles, UserRound, Wallet } from 'lucide-react';
+import { collection, getDocs, onSnapshot, query, where } from 'firebase/firestore';
+import { ArrowLeft, CalendarDays, Clock, Plus, RotateCcw, Send, Sparkles, UserRound, Wallet, X } from 'lucide-react';
 import { BookingSteps } from '../components/BookingSteps';
-import { Button, buttonClasses, Card, EmptyState, Field, Input, Notice, Skeleton } from '../components/ui';
+import {
+  Button,
+  buttonClasses,
+  Card,
+  EmptyState,
+  Field,
+  IconButton,
+  Input,
+  Notice,
+  Sheet,
+  Skeleton,
+} from '../components/ui';
 import { useStudioSettings } from '../context/StudioSettingsContext';
 import {
   db,
@@ -15,11 +26,21 @@ import {
   savePublicPendingAppointment,
 } from '../firebase';
 import {
+  buildBookingPath,
+  combineServices,
+  getAddServiceBlock,
+  isBookableService,
+  MAX_SERVICES_PER_APPOINTMENT,
+  parseServiceIdsParam,
+  pickCombinableServices,
+} from '../lib/appointmentServices';
+import {
   addMinutesToTime,
   BLOCKING_STATUSES,
   findOverlappingAppointment,
   getAvailableSlotsForDate,
   getSlotStatus,
+  getTimeValueMinutes,
   isBusinessDay,
   isOpenDay,
   type AvailabilityWindow,
@@ -29,6 +50,7 @@ import { getClosedDatesForEmployee } from '../lib/closedDays';
 import { formatDateLong, getDateKey, getTodayDateKey, parseDateKey } from '../lib/dates';
 import { getEmployeeIdWithFallback, getEmployeeNameWithFallback } from '../lib/employees';
 import { capitalize, formatCurrency, formatDuration } from '../lib/format';
+import { sortServices } from '../lib/services';
 import { getAvailabilityWindow, getContactWhatsAppPhone } from '../lib/studioSettings';
 import { cn } from '../lib/utils';
 import {
@@ -47,18 +69,16 @@ const MAX_CLIENT_PHONE_LENGTH = 25;
 const PHONE_ERROR_MESSAGE = 'Revisá el número: tiene que incluir el código de área.';
 const SLOT_TAKEN_MESSAGE = 'Ese horario se acaba de ocupar. Elegí otro, por favor.';
 const DAY_CLOSED_MESSAGE = 'Ese día ya no tiene turnos disponibles. Elegí otra fecha, por favor.';
+const TIME_TOO_SHORT_MESSAGE = 'El horario que habías elegido no alcanza para todo. Elegí otro, por favor.';
 
 type LoadState = 'loading' | 'ready' | 'error';
 
 type SlotsState = {
-  dateKey: string;
+  /** Para qué día, empleada y duración se calcularon (así no se muestran horarios de otra combinación). */
+  key: string;
   status: LoadState;
   slots: string[];
 };
-
-const isBookableService = (service: Service | null): service is Service => (
-  Boolean(service && service.isActive && Number(service.durationMinutes) > 0)
-);
 
 const appointmentsForDateQuery = (dateKey: string) => query(
   collection(db, 'appointments'),
@@ -78,7 +98,8 @@ function BookingSkeleton() {
 }
 
 export default function Booking() {
-  const { serviceId } = useParams();
+  // Uno o varios servicios: /reservar/id o /reservar/id1,id2
+  const { serviceId: serviceIdsParam } = useParams();
   const navigate = useNavigate();
   const { settings, status: settingsStatus, retry: retrySettings } = useStudioSettings();
   const stripRef = useRef<HTMLDivElement>(null);
@@ -93,15 +114,19 @@ export default function Booking() {
   );
   const todayKey = getTodayDateKey();
 
-  const [service, setService] = useState<Service | null>(null);
+  const [catalog, setCatalog] = useState<Service[]>([]);
   const [serviceState, setServiceState] = useState<LoadState>('loading');
   const [serviceAttempt, setServiceAttempt] = useState(0);
+  const [addingService, setAddingService] = useState(false);
   const [step, setStep] = useState<1 | 2>(1);
   const [selectedDateKey, setSelectedDateKey] = useState(firstBusinessDateKey);
   const [autoSelectingDate, setAutoSelectingDate] = useState(true);
+  // La clienta ya eligió un día o un horario: al sumar o quitar servicios no se le cambia la fecha.
+  const [dateChosen, setDateChosen] = useState(false);
   const [noAvailabilityInRange, setNoAvailabilityInRange] = useState(false);
   const [selectedTime, setSelectedTime] = useState<string | null>(null);
-  const [slotsState, setSlotsState] = useState<SlotsState>({ dateKey: '', status: 'loading', slots: [] });
+  const [slotsState, setSlotsState] = useState<SlotsState>({ key: '', status: 'loading', slots: [] });
+  const servicesChangedRef = useRef(false);
   const [slotsAttempt, setSlotsAttempt] = useState(0);
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
@@ -111,41 +136,40 @@ export default function Booking() {
   const [notice, setNotice] = useState('');
   const [bookingError, setBookingError] = useState('');
 
+  // Se cargan todos los servicios: los elegidos, y los que se pueden sumar al mismo turno.
   useEffect(() => {
     let cancelled = false;
 
-    if (!serviceId) {
-      setService(null);
-      setServiceState('ready');
-      return undefined;
-    }
-
     setServiceState('loading');
 
-    getDoc(doc(db, 'services', serviceId))
+    getDocs(collection(db, 'services'))
       .then((snapshot) => {
         if (cancelled) return;
-        setService(snapshot.exists() ? ({ id: snapshot.id, ...snapshot.data() } as Service) : null);
+        setCatalog(snapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() } as Service)));
         setServiceState('ready');
       })
       .catch((error) => {
-        logFirestoreError(error, OperationType.GET, `services/${serviceId}`);
+        logFirestoreError(error, OperationType.LIST, 'services');
         if (!cancelled) setServiceState('error');
       });
 
     return () => {
       cancelled = true;
     };
-  }, [serviceId, serviceAttempt]);
+  }, [serviceAttempt]);
 
-  const bookableService = isBookableService(service) ? service : null;
+  const serviceIds = useMemo(() => parseServiceIdsParam(serviceIdsParam), [serviceIdsParam]);
+  const selectedServices = useMemo(() => pickCombinableServices(catalog, serviceIds), [catalog, serviceIds]);
+  // El turno completo: un servicio, o varios seguidos con la duración y el precio sumados.
+  const turn = useMemo(() => combineServices(selectedServices), [selectedServices]);
+  const hasServices = selectedServices.length > 0;
+  const isCombined = selectedServices.length > 1;
+  const employeeId = getEmployeeIdWithFallback(selectedServices[0]);
+  const employeeName = getEmployeeNameWithFallback(selectedServices[0]);
   const settingsReady = settingsStatus === 'ready';
   const { startTime: windowStart, endTime: windowEnd } = getAvailabilityWindow(settings);
-  // Días que el estudio (o quien atiende este servicio) cerró desde el panel.
-  const closedDatesKey = getClosedDatesForEmployee(
-    settings.closedDays,
-    getEmployeeIdWithFallback(bookableService),
-  ).join(',');
+  // Días que el estudio (o quien atiende estos servicios) cerró desde el panel.
+  const closedDatesKey = getClosedDatesForEmployee(settings.closedDays, employeeId).join(',');
   // Depende de los valores (no del objeto) para no re-suscribirse con cada snapshot.
   const availabilityWindow = useMemo<AvailabilityWindow>(
     () => ({
@@ -156,18 +180,21 @@ export default function Booking() {
     [windowStart, windowEnd, closedDatesKey],
   );
 
+  const totalDuration = turn.durationMinutes;
+  const slotsKey = `${selectedDateKey}|${employeeId}|${totalDuration}`;
+
   // Disponibilidad en vivo del día elegido: si alguien reserva, el horario desaparece.
+  // Solo se ofrecen los horarios donde entra el turno completo.
   useEffect(() => {
-    if (!bookableService || !settingsReady) return undefined;
+    if (!hasServices || !settingsReady) return undefined;
 
     const date = parseDateKey(selectedDateKey);
     if (!isOpenDay(date, availabilityWindow)) {
-      setSlotsState({ dateKey: selectedDateKey, status: 'ready', slots: [] });
+      setSlotsState({ key: slotsKey, status: 'ready', slots: [] });
       return undefined;
     }
 
-    setSlotsState({ dateKey: selectedDateKey, status: 'loading', slots: [] });
-    const employeeId = getEmployeeIdWithFallback(bookableService);
+    setSlotsState({ key: slotsKey, status: 'loading', slots: [] });
 
     const unsubscribe = onSnapshot(appointmentsForDateQuery(selectedDateKey), (snapshot) => {
       const employeeAppointments = snapshot.docs
@@ -175,31 +202,38 @@ export default function Booking() {
         .filter((appointment) => getEmployeeIdWithFallback(appointment) === employeeId);
 
       setSlotsState({
-        dateKey: selectedDateKey,
+        key: slotsKey,
         status: 'ready',
-        slots: getAvailableSlotsForDate(date, bookableService.durationMinutes, employeeAppointments, availabilityWindow),
+        slots: getAvailableSlotsForDate(date, totalDuration, employeeAppointments, availabilityWindow),
       });
     }, (error) => {
       logFirestoreError(error, OperationType.LIST, 'appointments');
-      setSlotsState({ dateKey: selectedDateKey, status: 'error', slots: [] });
+      setSlotsState({ key: slotsKey, status: 'error', slots: [] });
     });
 
     return () => unsubscribe();
-  }, [bookableService, settingsReady, selectedDateKey, availabilityWindow, slotsAttempt]);
+  }, [hasServices, settingsReady, slotsKey, selectedDateKey, employeeId, totalDuration, availabilityWindow, slotsAttempt]);
 
-  const slotsReady = slotsState.status === 'ready' && slotsState.dateKey === selectedDateKey;
-  const slotsFailed = slotsState.status === 'error' && slotsState.dateKey === selectedDateKey;
+  const slotsReady = slotsState.status === 'ready' && slotsState.key === slotsKey;
+  const slotsFailed = slotsState.status === 'error' && slotsState.key === slotsKey;
   const visibleSlots = slotsReady ? slotsState.slots : [];
 
-  // Si el horario elegido deja de estar libre (otro día u ocupado recién), se deselecciona.
-  // Mientras se confirma no se toca: la propia reserva también ocupa el horario.
+  // Si el horario elegido deja de estar libre (otro día, ocupado recién, o ya no alcanza porque se
+  // sumó un servicio), se deselecciona. Mientras se confirma no se toca: la propia reserva también
+  // ocupa el horario.
   useEffect(() => {
-    if (booking || !selectedTime || !slotsReady || slotsState.slots.includes(selectedTime)) return;
+    if (booking || !slotsReady) return;
+
+    const servicesJustChanged = servicesChangedRef.current;
+    servicesChangedRef.current = false;
+    if (!selectedTime || slotsState.slots.includes(selectedTime)) return;
 
     setSelectedTime(null);
     if (step === 2) {
       setStep(1);
       setNotice(isOpenDay(parseDateKey(selectedDateKey), availabilityWindow) ? SLOT_TAKEN_MESSAGE : DAY_CLOSED_MESSAGE);
+    } else if (servicesJustChanged) {
+      setNotice(TIME_TOO_SHORT_MESSAGE);
     }
   }, [booking, selectedTime, slotsReady, slotsState.slots, step, selectedDateKey, availabilityWindow]);
 
@@ -255,10 +289,41 @@ export default function Booking() {
 
   const selectDate = (dateKey: string) => {
     setAutoSelectingDate(false);
+    setDateChosen(true);
     setNoAvailabilityInRange(false);
     setSelectedDateKey(dateKey);
     setSelectedTime(null);
     setNotice('');
+  };
+
+  const selectTime = (time: string) => {
+    setDateChosen(true);
+    setSelectedTime(time);
+    setNotice('');
+  };
+
+  // Los servicios elegidos viven en la dirección: así se conservan al recargar o compartir el link.
+  const changeServices = (nextServices: Service[]) => {
+    servicesChangedRef.current = true;
+    setNotice('');
+    setNoAvailabilityInRange(false);
+
+    // Si todavía no eligió fecha, se vuelve a buscar el primer día donde entra el turno completo.
+    if (!dateChosen) {
+      setSelectedDateKey(firstBusinessDateKey);
+      setAutoSelectingDate(true);
+    }
+
+    navigate(buildBookingPath(nextServices.map((service) => service.id)), { replace: true });
+  };
+
+  const addService = (service: Service) => {
+    setAddingService(false);
+    changeServices([...selectedServices, service]);
+  };
+
+  const removeService = (serviceId: string) => {
+    changeServices(selectedServices.filter((service) => service.id !== serviceId));
   };
 
   const retryLoad = () => {
@@ -268,7 +333,7 @@ export default function Booking() {
 
   const handleConfirm = async (event?: FormEvent) => {
     event?.preventDefault();
-    if (!bookableService || !selectedTime || booking) return;
+    if (!hasServices || !selectedTime || booking) return;
 
     const clientFirstName = firstName.trim();
     const clientLastName = lastName.trim();
@@ -284,9 +349,8 @@ export default function Booking() {
     setNotice('');
 
     const date = parseDateKey(selectedDateKey);
-    const employeeId = getEmployeeIdWithFallback(bookableService);
-    const employeeName = getEmployeeNameWithFallback(bookableService);
-    const endTime = addMinutesToTime(selectedTime, bookableService.durationMinutes);
+    const endTime = addMinutesToTime(selectedTime, turn.durationMinutes);
+    const serviceNames = selectedServices.map((service) => service.name);
 
     try {
       // Verificación final con datos frescos, por si alguien reservó mientras completaba sus datos.
@@ -295,7 +359,7 @@ export default function Booking() {
         latest.docs.map((entry) => ({ id: entry.id, ...(entry.data() as OverlapAppointment) })),
         { date: selectedDateKey, employeeId, startTime: selectedTime, endTime },
       );
-      const slotStatus = getSlotStatus(date, selectedTime, bookableService.durationMinutes, [], availabilityWindow);
+      const slotStatus = getSlotStatus(date, selectedTime, turn.durationMinutes, [], availabilityWindow);
 
       if (conflict || slotStatus !== 'free') {
         setSelectedTime(null);
@@ -305,13 +369,12 @@ export default function Booking() {
         return;
       }
 
+      // Un turno combinado se guarda como un solo turno: nombre unido, duración y precio totales,
+      // y el detalle de cada servicio en `services`.
       const appointment: Omit<Appointment, 'id'> & { status: 'pending' } = {
-        serviceId: bookableService.id,
-        serviceName: bookableService.name,
+        ...turn,
         employeeId,
         employeeName,
-        durationMinutes: bookableService.durationMinutes,
-        price: bookableService.price,
         date: selectedDateKey,
         startTime: selectedTime,
         endTime,
@@ -336,23 +399,25 @@ export default function Booking() {
       const message = buildReservationMessage({
         clientName: `${clientFirstName} ${clientLastName}`,
         clientPhone,
-        serviceName: bookableService.name,
+        serviceName: turn.serviceName,
+        serviceNames,
         employeeName,
         dateLabel: formatDateLong(date),
         startTime: selectedTime,
-        durationMinutes: bookableService.durationMinutes,
-        price: bookableService.price,
+        durationMinutes: turn.durationMinutes,
+        price: turn.price,
         depositAmount: settings.depositAmount,
         depositAlias: settings.depositAlias ?? '',
       });
       const reservation: ReservationSummary = {
         clientFirstName,
-        serviceName: bookableService.name,
+        serviceName: turn.serviceName,
+        serviceNames,
         employeeName,
         dateLabel: capitalize(formatDateLong(date)),
         startTime: selectedTime,
-        durationMinutes: bookableService.durationMinutes,
-        price: bookableService.price,
+        durationMinutes: turn.durationMinutes,
+        price: turn.price,
         depositAmount: settings.depositAmount,
         depositAlias: settings.depositAlias ?? '',
       };
@@ -383,7 +448,7 @@ export default function Booking() {
     );
   }
 
-  if (!bookableService) {
+  if (!hasServices) {
     return (
       <EmptyState
         icon={<Sparkles />}
@@ -397,7 +462,25 @@ export default function Booking() {
   const selectedDate = parseDateKey(selectedDateKey);
   const selectedDateLabel = capitalize(formatDateLong(selectedDate));
   const selectedMonthLabel = capitalize(format(selectedDate, 'MMMM yyyy', { locale: es }));
-  const employeeName = getEmployeeNameWithFallback(bookableService);
+
+  // Servicios que se pueden sumar al mismo turno, y los que no (con el motivo).
+  const windowMinutes = getTimeValueMinutes(windowEnd) - getTimeValueMinutes(windowStart);
+  const addOptions = sortServices(catalog.filter(isBookableService))
+    .filter((service) => !selectedServices.some((entry) => entry.id === service.id))
+    .map((service) => {
+      const block = getAddServiceBlock(selectedServices, service);
+      const reason = block === 'employee'
+        ? `Atiende ${getEmployeeNameWithFallback(service)}: se reserva en otro turno.`
+        : block === 'limit'
+          ? `Hasta ${MAX_SERVICES_PER_APPOINTMENT} servicios por turno.`
+          : turn.durationMinutes + service.durationMinutes > windowMinutes
+            ? 'No entra en el mismo día junto con lo que ya elegiste.'
+            : '';
+
+      return { service, reason };
+    });
+  const canAddService = selectedServices.length < MAX_SERVICES_PER_APPOINTMENT
+    && addOptions.some((option) => !option.reason);
   const phoneValid = isValidClientPhone(phone);
   const phoneError = phoneTouched && !phoneValid ? PHONE_ERROR_MESSAGE : undefined;
   const canSubmit = Boolean(firstName.trim() && lastName.trim() && phone.trim() && selectedTime && !booking);
@@ -420,13 +503,46 @@ export default function Booking() {
       {step === 1 && (
         <div>
           <h1 className="font-serif text-3xl leading-tight text-primary">Elegí fecha y hora</h1>
-          <p className="mb-6 mt-2 text-on-surface-variant">
-            <span className="font-medium text-on-surface">{bookableService.name}</span>
-            {' · '}
-            {formatDuration(bookableService.durationMinutes)}
-            {' · '}
-            {formatCurrency(bookableService.price)}
-          </p>
+
+          <div className="mb-6">
+            {isCombined ? (
+              <Card padding="none" className="mt-4 overflow-hidden">
+                <ul aria-label="Servicios elegidos" className="divide-y divide-outline-variant">
+                  {selectedServices.map((service) => (
+                    <li key={service.id} className="flex items-center gap-2 py-1.5 pl-4 pr-1.5">
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[15px] font-medium leading-snug text-on-surface">{service.name}</p>
+                        <p className="text-[13px] text-on-surface-variant">
+                          {formatDuration(service.durationMinutes)} · {formatCurrency(service.price)}
+                        </p>
+                      </div>
+                      <IconButton label={`Quitar ${service.name}`} icon={<X />} onClick={() => removeService(service.id)} />
+                    </li>
+                  ))}
+                </ul>
+                <p className="flex items-baseline justify-between gap-3 border-t border-outline-variant bg-surface-container-lowest px-4 py-3 text-sm">
+                  <span className="text-on-surface-variant">
+                    Todo en un turno · <span className="font-medium text-on-surface">{formatDuration(turn.durationMinutes)}</span>
+                  </span>
+                  <span className="shrink-0 font-semibold text-primary">{formatCurrency(turn.price)}</span>
+                </p>
+              </Card>
+            ) : (
+              <p className="mt-2 text-on-surface-variant">
+                <span className="font-medium text-on-surface">{turn.serviceName}</span>
+                {' · '}
+                {formatDuration(turn.durationMinutes)}
+                {' · '}
+                {formatCurrency(turn.price)}
+              </p>
+            )}
+
+            {canAddService && (
+              <Button variant="soft" size="sm" icon={<Plus />} className="mt-3" onClick={() => setAddingService(true)}>
+                Agregar otro servicio
+              </Button>
+            )}
+          </div>
 
           {notice && <Notice tone="warning" className="mb-4">{notice}</Notice>}
 
@@ -490,10 +606,7 @@ export default function Booking() {
                     <button
                       key={time}
                       type="button"
-                      onClick={() => {
-                        setSelectedTime(time);
-                        setNotice('');
-                      }}
+                      onClick={() => selectTime(time)}
                       aria-pressed={selectedTime === time}
                       className={cn(
                         'min-h-11 rounded-control border text-[15px] font-medium transition-colors',
@@ -509,8 +622,12 @@ export default function Booking() {
               ) : (
                 <p className="rounded-control bg-surface-container-lowest px-4 py-3 text-sm text-on-surface-variant">
                   {noAvailabilityInRange
-                    ? 'No hay turnos disponibles en las próximas dos semanas. Escribinos por WhatsApp y lo coordinamos.'
-                    : 'No hay turnos disponibles este día. Probá con otra fecha.'}
+                    ? isCombined
+                      ? 'No hay un horario donde entre todo junto en las próximas dos semanas. Probá quitando un servicio o escribinos por WhatsApp.'
+                      : 'No hay turnos disponibles en las próximas dos semanas. Escribinos por WhatsApp y lo coordinamos.'
+                    : isCombined
+                      ? `No queda un horario libre de ${formatDuration(turn.durationMinutes)} este día. Probá con otra fecha.`
+                      : 'No hay turnos disponibles este día. Probá con otra fecha.'}
                 </p>
               )}
             </div>
@@ -522,6 +639,38 @@ export default function Booking() {
           {!selectedTime && (
             <p className="mt-2 text-center text-xs text-on-surface-variant">Elegí un horario para continuar.</p>
           )}
+
+          <Sheet
+            open={addingService}
+            onClose={() => setAddingService(false)}
+            title="Agregar otro servicio"
+            description="Se suma al mismo turno: te los hacés uno después del otro."
+            size="sm"
+          >
+            <ul className="space-y-2">
+              {addOptions.map(({ service, reason }) => (
+                <li key={service.id}>
+                  <button
+                    type="button"
+                    disabled={Boolean(reason)}
+                    onClick={() => addService(service)}
+                    className={cn(
+                      'flex w-full items-center gap-3 rounded-control border border-outline-variant bg-white px-3.5 py-3 text-left transition-colors',
+                      reason ? 'cursor-not-allowed opacity-60' : 'hover:border-primary-dim',
+                    )}
+                  >
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[15px] font-medium leading-snug text-on-surface">{service.name}</span>
+                      <span className="mt-0.5 block text-[13px] text-on-surface-variant">
+                        {reason || `${formatDuration(service.durationMinutes)} · ${formatCurrency(service.price)}`}
+                      </span>
+                    </span>
+                    {!reason && <Plus className="size-5 shrink-0 text-primary" aria-hidden="true" />}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </Sheet>
         </div>
       )}
 
@@ -535,10 +684,17 @@ export default function Booking() {
               <div className="flex gap-3">
                 <Sparkles className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
                 <div className="min-w-0 flex-1">
-                  <dt className="text-xs text-on-surface-variant">Servicio</dt>
-                  <dd className="font-medium text-on-surface">{bookableService.name}</dd>
+                  <dt className="text-xs text-on-surface-variant">{isCombined ? 'Servicios' : 'Servicio'}</dt>
+                  {isCombined ? selectedServices.map((service) => (
+                    <dd key={service.id} className="flex items-baseline justify-between gap-3 font-medium text-on-surface">
+                      <span className="min-w-0">{service.name}</span>
+                      <span className="shrink-0 font-normal text-on-surface-variant">{formatCurrency(service.price)}</span>
+                    </dd>
+                  )) : (
+                    <dd className="font-medium text-on-surface">{turn.serviceName}</dd>
+                  )}
                 </div>
-                <dd className="shrink-0 font-semibold text-primary">{formatCurrency(bookableService.price)}</dd>
+                {!isCombined && <dd className="shrink-0 font-semibold text-primary">{formatCurrency(turn.price)}</dd>}
               </div>
               <div className="flex gap-3">
                 <CalendarDays className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
@@ -546,7 +702,11 @@ export default function Booking() {
                   <dt className="text-xs text-on-surface-variant">Fecha y hora</dt>
                   <dd className="font-medium text-on-surface">{selectedDateLabel}</dd>
                   <dd className="text-on-surface-variant">
-                    {selectedTime} hs · {formatDuration(bookableService.durationMinutes)}
+                    {isCombined
+                      ? `${selectedTime} a ${addMinutesToTime(selectedTime, turn.durationMinutes)} hs`
+                      : `${selectedTime} hs`}
+                    {' · '}
+                    {formatDuration(turn.durationMinutes)}
                   </dd>
                 </div>
               </div>
@@ -557,6 +717,12 @@ export default function Booking() {
                   <dd className="font-medium text-on-surface">{employeeName}</dd>
                 </div>
               </div>
+              {isCombined && (
+                <div className="flex items-baseline justify-between gap-3 border-t border-outline-variant pt-4">
+                  <dt className="text-on-surface-variant">Total</dt>
+                  <dd className="font-semibold text-primary">{formatCurrency(turn.price)}</dd>
+                </div>
+              )}
             </dl>
 
             {settings.depositAmount > 0 && (

@@ -73,9 +73,12 @@ export default function Home() {
       </section>
 
       <section id="servicios" aria-labelledby="servicios-titulo" className="mb-14 scroll-mt-6">
-        <h2 id="servicios-titulo" className="mb-4 font-sans text-lg font-medium text-on-surface">
+        <h2 id="servicios-titulo" className="font-sans text-lg font-medium text-on-surface">
           Elegí tu servicio
         </h2>
+        <p className="mb-4 mt-1 text-[13px] leading-relaxed text-on-surface-variant">
+          ¿Te hacés más de uno? Elegí el primero y después sumá los demás al mismo turno.
+        </p>
 
         {status === 'loading' ? (
           <ServiceListSkeleton />

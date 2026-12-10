@@ -19,8 +19,12 @@ service cloud.firestore {
     //   - sortOrder: number (optional, ≥ 0) - Lugar en la lista (0 = primero)
     //
     // Collection: appointments (lectura pública, para calcular la disponibilidad)
-    //   - serviceId, serviceName: string (required)
+    //   - serviceId, serviceName: string (required) - En un turno combinado: el primer servicio y
+    //     los nombres unidos con " + "
     //   - durationMinutes, price, depositAmount: number (required) - Valores al momento de reservar
+    //     (en un turno combinado, duración y precio totales)
+    //   - services: list (optional, 2 a 4) [{id, name, durationMinutes, price}] - Detalle de un
+    //     turno combinado; un turno de un solo servicio no lo lleva
     //   - date: string (required) YYYY-MM-DD
     //   - startTime, endTime: string (required) HH:mm
     //   - clientFirstName, clientLastName: string (required, ≤ 50)
@@ -113,12 +117,36 @@ service cloud.firestore {
         (!data.keys().hasAny(['sortOrder']) || (data.sortOrder is number && data.sortOrder >= 0));
     }
 
+    // Un servicio dentro de un turno combinado.
+    function isValidAppointmentServiceItem(item) {
+      return item is map &&
+        item.keys().hasOnly(['id', 'name', 'durationMinutes', 'price']) &&
+        item.keys().hasAll(['id', 'name', 'durationMinutes', 'price']) &&
+        item.id is string && item.id.size() > 0 && item.id.size() <= 120 &&
+        item.name is string && item.name.size() > 0 && item.name.size() <= 100 &&
+        item.durationMinutes is number && item.durationMinutes > 0 &&
+        item.price is number && item.price >= 0;
+    }
+
+    // Detalle de un turno combinado: de 2 a 4 servicios (las reglas no pueden recorrer listas,
+    // así que se revisa cada lugar). Mantener el tope sincronizado con src/lib/appointmentServices.ts.
+    function isValidAppointmentServices(services) {
+      return services is list &&
+        services.size() >= 2 && services.size() <= 4 &&
+        isValidAppointmentServiceItem(services[0]) &&
+        isValidAppointmentServiceItem(services[1]) &&
+        (services.size() < 3 || isValidAppointmentServiceItem(services[2])) &&
+        (services.size() < 4 || isValidAppointmentServiceItem(services[3]));
+    }
+
     function isValidAppointment(data) {
-      return hasOnlyAllowedFields(['serviceId', 'serviceName', 'durationMinutes', 'price', 'date', 'startTime', 'endTime', 'clientFirstName', 'clientLastName', 'status', 'depositAmount', 'createdAt', 'employeeId', 'employeeName']) &&
+      return hasOnlyAllowedFields(['serviceId', 'serviceName', 'durationMinutes', 'price', 'services', 'date', 'startTime', 'endTime', 'clientFirstName', 'clientLastName', 'status', 'depositAmount', 'createdAt', 'employeeId', 'employeeName']) &&
         data.serviceId is string && data.serviceId.size() > 0 &&
-        data.serviceName is string && data.serviceName.size() > 0 && data.serviceName.size() <= 100 &&
+        // Hasta 4 nombres de 100 caracteres unidos con " + ".
+        data.serviceName is string && data.serviceName.size() > 0 && data.serviceName.size() <= 420 &&
         data.durationMinutes is number && data.durationMinutes > 0 &&
         data.price is number && data.price >= 0 &&
+        (!data.keys().hasAny(['services']) || isValidAppointmentServices(data.services)) &&
         data.date is string && data.date.size() == 10 &&
         data.startTime is string && data.startTime.size() == 5 &&
         data.endTime is string && data.endTime.size() == 5 &&

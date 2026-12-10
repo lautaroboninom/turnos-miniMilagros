@@ -1,6 +1,18 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
-import { doc, getDoc, setDoc, updateDoc } from 'firebase/firestore';
-import { Button, Field, Input, Notice, Select, Sheet, Switch, Textarea, useConfirm } from '../../components/ui';
+import { deleteField, doc, getDoc, setDoc, updateDoc, type FieldValue } from 'firebase/firestore';
+import { Plus, X } from 'lucide-react';
+import {
+  Button,
+  Field,
+  IconButton,
+  Input,
+  Notice,
+  Select,
+  Sheet,
+  Switch,
+  Textarea,
+  useConfirm,
+} from '../../components/ui';
 import {
   APPOINTMENT_PRIVATE_COLLECTION,
   createAppointmentId,
@@ -11,6 +23,12 @@ import {
 } from '../../firebase';
 import type { AdminData } from '../../hooks/useAdminData';
 import { normalizeAppointmentContact, type AppointmentContact } from '../../hooks/useAppointmentContacts';
+import {
+  combineServices,
+  getAppointmentServices,
+  MAX_SERVICES_PER_APPOINTMENT,
+  toAppointmentService,
+} from '../../lib/appointmentServices';
 import {
   addMinutesToTime,
   findOverlappingAppointment,
@@ -27,14 +45,22 @@ import { formatCurrency, formatDuration, parseLocalizedNumber, roundCurrency } f
 import { getAvailabilityWindow } from '../../lib/studioSettings';
 import { cn } from '../../lib/utils';
 import { isValidClientPhone, isValidWhatsAppPhone, toWhatsAppNumber } from '../../lib/whatsapp';
-import { DEFAULT_EMPLOYEE_ID, type Appointment, type Employee, type Service, type StudioSettings } from '../../types';
+import {
+  DEFAULT_EMPLOYEE_ID,
+  type Appointment,
+  type AppointmentService,
+  type Employee,
+  type Service,
+  type StudioSettings,
+} from '../../types';
 import { APPOINTMENT_STATUS_LABELS, MAX_CLIENT_NAME_LENGTH } from './constants';
 
 const MAX_NOTES_LENGTH = 1000;
 const MAX_PHONE_LENGTH = 25;
 
 type AppointmentDraft = {
-  serviceId: string;
+  /** Servicios del turno, en orden (siempre hay al menos un renglón; '' es uno todavía sin elegir). */
+  serviceIds: string[];
   employeeId: string;
   clientFirstName: string;
   clientLastName: string;
@@ -53,8 +79,16 @@ type AppointmentDraft = {
 
 type ContactState = 'loading' | 'ready' | 'error';
 
+const getSavedServiceIds = (appointment: Appointment) => (
+  getAppointmentServices(appointment).map((service) => service.id)
+);
+
+const sameServiceIds = (a: readonly string[], b: readonly string[]) => (
+  a.length === b.length && a.every((id, index) => id === b[index])
+);
+
 const toDraft = (appointment: Appointment): AppointmentDraft => ({
-  serviceId: appointment.serviceId,
+  serviceIds: getSavedServiceIds(appointment),
   employeeId: getEmployeeIdWithFallback(appointment),
   clientFirstName: appointment.clientFirstName,
   clientLastName: appointment.clientLastName,
@@ -74,7 +108,7 @@ const createDraft = (services: Service[], settings: StudioSettings, date: string
   const suggestedDeposit = settings.depositAmount > 0 ? String(settings.depositAmount) : '';
 
   return {
-    serviceId: service?.id ?? '',
+    serviceIds: [service?.id ?? ''],
     employeeId: service ? getEmployeeIdWithFallback(service) : DEFAULT_EMPLOYEE_ID,
     clientFirstName: '',
     clientLastName: '',
@@ -91,25 +125,31 @@ const createDraft = (services: Service[], settings: StudioSettings, date: string
   };
 };
 
-/** Servicio elegido; si ya no está en el catálogo, se arma con los datos guardados en el turno. */
-const resolveDraftService = (draft: AppointmentDraft, services: Service[], source: Appointment | null): Service | null => {
-  const service = services.find((entry) => entry.id === draft.serviceId);
-  if (service) return service;
+type DraftService = AppointmentService & {
+  /** Sigue en el catálogo; si no, se muestra con los datos guardados en el turno. */
+  inCatalog: boolean;
+};
 
-  if (source && source.serviceId === draft.serviceId) {
-    return {
-      id: source.serviceId,
-      name: source.serviceName,
-      durationMinutes: source.durationMinutes,
-      price: source.price,
-      isActive: true,
-      createdAt: source.createdAt,
-      employeeId: getEmployeeIdWithFallback(source),
-      employeeName: getEmployeeNameWithFallback(source),
-    };
-  }
+/**
+ * Servicios elegidos, renglón por renglón (null si falta elegirlo o ya no existe). Los que el turno
+ * ya tenía conservan el precio y la duración del momento de la reserva; los que se suman toman los
+ * del catálogo.
+ */
+const resolveDraftServices = (
+  serviceIds: readonly string[],
+  services: Service[],
+  source: Appointment | null,
+): Array<DraftService | null> => {
+  const savedServices = source ? getAppointmentServices(source) : [];
 
-  return null;
+  return serviceIds.map((id) => {
+    const catalogService = services.find((entry) => entry.id === id);
+    const savedService = savedServices.find((entry) => entry.id === id);
+
+    if (savedService) return { ...savedService, inCatalog: Boolean(catalogService) };
+    if (catalogService) return { ...toAppointmentService(catalogService), inCatalog: true };
+    return null;
+  });
 };
 
 /** Empleada elegida; si ya no está en Empleadas, se arma con el nombre guardado en el turno. */
@@ -158,6 +198,7 @@ export default function AppointmentEditor({
   onSaved,
 }: AppointmentEditorProps) {
   const formId = useId();
+  const servicesLabelId = useId();
   const confirm = useConfirm();
   const { services, sortedServices, employees, appointments } = data;
   const isNew = appointment === null;
@@ -210,13 +251,19 @@ export default function AppointmentEditor({
     };
   }, [appointment]);
 
-  const draftService = resolveDraftService(draft, services, source);
+  const draftServices = resolveDraftServices(draft.serviceIds, services, source);
+  const chosenServices = draftServices.filter((service): service is DraftService => service !== null);
+  // El turno completo (un servicio, o varios sumados); null mientras falte elegir alguno.
+  const draftTurn = chosenServices.length === draftServices.length ? combineServices(chosenServices) : null;
   const draftEmployee = resolveDraftEmployee(draft, employees, source);
-  const serviceMissing = Boolean(draftService && !services.some((service) => service.id === draft.serviceId));
   const employeeMissing = Boolean(draftEmployee && !employees.some((employee) => employee.id === draft.employeeId));
-  const keepsService = Boolean(source && draft.serviceId === source.serviceId);
-  const draftDuration = draftService ? (keepsService && source ? source.durationMinutes : draftService.durationMinutes) : null;
-  const draftPrice = draftService ? (keepsService && source ? source.price : draftService.price) : null;
+  const keepsServices = Boolean(source && sameServiceIds(draft.serviceIds, getSavedServiceIds(source)));
+  const draftDuration = draftTurn ? (keepsServices && source ? source.durationMinutes : draftTurn.durationMinutes) : null;
+  const draftPrice = draftTurn ? (keepsServices && source ? source.price : draftTurn.price) : null;
+  const hasSeveralServices = draft.serviceIds.length > 1;
+  const canAddService = draft.serviceIds.length < MAX_SERVICES_PER_APPOINTMENT
+    && !draft.serviceIds.includes('')
+    && sortedServices.some((service) => !draft.serviceIds.includes(service.id));
   const draftEndTime = draftDuration && isValidTimeValue(draft.startTime)
     ? addMinutesToTime(draft.startTime, draftDuration)
     : null;
@@ -263,10 +310,20 @@ export default function AppointmentEditor({
     setError('');
   };
 
-  const changeService = (serviceId: string) => {
+  const changeService = (index: number, serviceId: string) => {
+    const serviceIds = draft.serviceIds.map((id, position) => (position === index ? serviceId : id));
     const service = services.find((entry) => entry.id === serviceId);
-    // En un turno nuevo, el servicio propone a su empleada.
-    updateDraft(isNew && service ? { serviceId, employeeId: getEmployeeIdWithFallback(service) } : { serviceId });
+    // En un turno nuevo, el primer servicio propone a su empleada.
+    updateDraft(isNew && index === 0 && service
+      ? { serviceIds, employeeId: getEmployeeIdWithFallback(service) }
+      : { serviceIds });
+  };
+
+  // Suma un renglón vacío: el servicio se elige después, así no se agrega uno por error.
+  const addService = () => updateDraft({ serviceIds: [...draft.serviceIds, ''] });
+
+  const removeService = (index: number) => {
+    updateDraft({ serviceIds: draft.serviceIds.filter((_, position) => position !== index) });
   };
 
   const savePrivateData = async (
@@ -290,11 +347,19 @@ export default function AppointmentEditor({
       return;
     }
 
-    const service = resolveDraftService(draft, services, liveAppointment);
-    if (!service) {
-      setError(services.length === 0 ? 'Primero cargá un servicio en la pestaña Servicios.' : 'Elegí un servicio válido antes de guardar.');
+    const resolvedServices = resolveDraftServices(draft.serviceIds, services, liveAppointment);
+    const turnServices = resolvedServices.filter((service): service is DraftService => service !== null);
+    if (turnServices.length === 0 || turnServices.length !== resolvedServices.length) {
+      setError(
+        services.length === 0
+          ? 'Primero cargá un servicio en la pestaña Servicios.'
+          : draft.serviceIds.length > 1
+            ? 'Elegí el servicio que falta, o quitá ese renglón.'
+            : 'Elegí un servicio válido antes de guardar.',
+      );
       return;
     }
+    const turn = combineServices(turnServices);
 
     const employee = resolveDraftEmployee(draft, employees, liveAppointment);
     if (!employee) {
@@ -368,9 +433,9 @@ export default function AppointmentEditor({
       return;
     }
 
-    // El precio y la duración son los del momento de la reserva: solo se actualizan si se cambia el servicio.
-    const serviceChanged = !liveAppointment || service.id !== liveAppointment.serviceId;
-    const durationMinutes = serviceChanged ? service.durationMinutes : liveAppointment.durationMinutes;
+    // El precio y la duración son los del momento de la reserva: solo se actualizan si se cambian los servicios.
+    const servicesChanged = !liveAppointment || !sameServiceIds(draft.serviceIds, getSavedServiceIds(liveAppointment));
+    const durationMinutes = servicesChanged ? turn.durationMinutes : liveAppointment.durationMinutes;
     const endTime = addMinutesToTime(startTime, durationMinutes);
 
     if (!isValidTimeValue(endTime) || endTime <= startTime) {
@@ -441,11 +506,9 @@ export default function AppointmentEditor({
 
       if (!liveAppointment) {
         appointmentId = createAppointmentId();
+        // `turn` trae el nombre, la duración y el precio totales (y el detalle, si son varios servicios).
         const newAppointment: Omit<Appointment, 'id'> = {
-          serviceId: service.id,
-          serviceName: service.name,
-          durationMinutes: service.durationMinutes,
-          price: service.price,
+          ...turn,
           date,
           startTime,
           endTime,
@@ -460,7 +523,7 @@ export default function AppointmentEditor({
         await setDoc(doc(db, 'appointments', appointmentId), newAppointment);
       } else {
         appointmentId = liveAppointment.id;
-        const updates: Partial<Omit<Appointment, 'id'>> = {
+        const updates: Partial<Omit<Appointment, 'id' | 'services'>> & { services?: AppointmentService[] | FieldValue } = {
           date,
           startTime,
           endTime,
@@ -472,11 +535,17 @@ export default function AppointmentEditor({
           employeeName: employee.name,
         };
 
-        if (serviceChanged) {
-          updates.serviceId = service.id;
-          updates.serviceName = service.name;
-          updates.durationMinutes = service.durationMinutes;
-          updates.price = service.price;
+        if (servicesChanged) {
+          updates.serviceId = turn.serviceId;
+          updates.serviceName = turn.serviceName;
+          updates.durationMinutes = turn.durationMinutes;
+          updates.price = turn.price;
+          // El detalle solo existe en los turnos combinados: si queda un solo servicio, se borra.
+          if (turn.services) {
+            updates.services = turn.services;
+          } else if (liveAppointment.services !== undefined) {
+            updates.services = deleteField();
+          }
         }
 
         await updateDoc(doc(db, 'appointments', appointmentId), updates);
@@ -582,18 +651,59 @@ export default function AppointmentEditor({
           </Field>
         </div>
 
-        <Field label="Servicio">
-          <Select value={draft.serviceId} onChange={(event) => changeService(event.target.value)} disabled={services.length === 0}>
-            {serviceMissing && draftService && (
-              <option value={draft.serviceId}>{draftService.name} (fuera del catálogo)</option>
-            )}
-            {sortedServices.map((service) => (
-              <option key={service.id} value={service.id}>
-                {service.name}{service.isActive ? '' : ' (oculto)'}
-              </option>
-            ))}
-          </Select>
-        </Field>
+        <div role="group" aria-labelledby={servicesLabelId}>
+          <p id={servicesLabelId} className="mb-1.5 text-sm font-medium text-on-surface">
+            {hasSeveralServices ? 'Servicios' : 'Servicio'}
+          </p>
+          <div className="space-y-2">
+            {draft.serviceIds.map((serviceId, index) => {
+              const draftService = draftServices[index];
+
+              return (
+                // El renglón se identifica por su lugar: el mismo servicio no puede estar dos veces.
+                <div key={index} className="flex items-center gap-1">
+                  <div className="min-w-0 flex-1">
+                    <Select
+                      aria-label={hasSeveralServices ? `Servicio ${index + 1}` : 'Servicio'}
+                      value={serviceId}
+                      onChange={(event) => changeService(index, event.target.value)}
+                      disabled={services.length === 0}
+                    >
+                      {serviceId === '' && <option value="">Elegí un servicio…</option>}
+                      {draftService && !draftService.inCatalog && (
+                        <option value={serviceId}>{draftService.name} (fuera del catálogo)</option>
+                      )}
+                      {sortedServices
+                        .filter((service) => service.id === serviceId || !draft.serviceIds.includes(service.id))
+                        .map((service) => (
+                          <option key={service.id} value={service.id}>
+                            {service.name}{service.isActive ? '' : ' (oculto)'}
+                          </option>
+                        ))}
+                    </Select>
+                  </div>
+                  {hasSeveralServices && (
+                    <IconButton
+                      label={`Quitar el servicio ${index + 1}`}
+                      icon={<X />}
+                      onClick={() => removeService(index)}
+                    />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          {canAddService && (
+            <Button variant="ghost" size="sm" icon={<Plus />} className="-ml-2 mt-1.5" onClick={addService}>
+              Agregar otro servicio
+            </Button>
+          )}
+          {hasSeveralServices && (
+            <p className="mt-1.5 text-xs leading-relaxed text-on-surface-variant">
+              Se hacen uno después del otro, en un solo turno.
+            </p>
+          )}
+        </div>
 
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Atiende">
@@ -669,8 +779,8 @@ export default function AppointmentEditor({
           <p className="rounded-control bg-surface-container-lowest px-4 py-3 text-sm text-on-surface-variant">
             Termina a las <span className="font-medium text-on-surface">{draftEndTime}</span>
             {' · '}{formatDuration(draftDuration)}{' · '}{formatCurrency(draftPrice)}
-            {!isNew && !keepsService && (
-              <span className="mt-1 block text-xs">Al cambiar el servicio se actualizan el precio y la duración.</span>
+            {!isNew && !keepsServices && (
+              <span className="mt-1 block text-xs">Al cambiar los servicios se actualizan el precio y la duración del turno.</span>
             )}
           </p>
         )}

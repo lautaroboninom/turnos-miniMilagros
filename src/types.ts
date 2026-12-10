@@ -25,12 +25,26 @@ export interface Service {
   sortOrder?: number;
 }
 
-export interface Appointment {
+/** Un servicio dentro de un turno combinado, con los valores del momento de reservar. */
+export interface AppointmentService {
   id: string;
-  serviceId: string;
-  serviceName: string;
+  name: string;
   durationMinutes: number;
   price: number;
+}
+
+export interface Appointment {
+  id: string;
+  /** En un turno combinado, el primer servicio. */
+  serviceId: string;
+  /** En un turno combinado, los nombres unidos con " + ". */
+  serviceName: string;
+  /** Duración total del turno. */
+  durationMinutes: number;
+  /** Precio total del turno. */
+  price: number;
+  /** Detalle de un turno combinado (dos o más servicios seguidos). Un turno de un solo servicio no lo lleva. */
+  services?: AppointmentService[];
   date: string; // YYYY-MM-DD
   startTime: string; // HH:mm
   endTime: string; // HH:mm
@@ -69,6 +83,8 @@ export interface AppointmentBilling {
 export interface ReservationSummary {
   clientFirstName: string;
   serviceName: string;
+  /** Un nombre por servicio, si el turno combina varios. */
+  serviceNames?: string[];
   employeeName: string;
   dateLabel: string;
   startTime: string;

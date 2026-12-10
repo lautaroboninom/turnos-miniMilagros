@@ -69,6 +69,31 @@ describe('buildReservationMessage', () => {
     expect(message).not.toContain('Me atiende');
     expect(message).not.toContain('Mi celu');
   });
+
+  it('en un turno combinado pone un renglón por servicio y el horario completo', () => {
+    const message = buildReservationMessage({
+      ...reservation,
+      serviceName: 'Semipermanente + Belleza de pies + spa',
+      serviceNames: ['Semipermanente', 'Belleza de pies + spa'],
+      durationMinutes: 70,
+      price: 52000,
+    });
+
+    expect(plain(message).split('\n').slice(3, 9)).toEqual([
+      '✨ *Semipermanente*',
+      '✨ *Belleza de pies + spa*',
+      '📅 *Martes 8 de diciembre*',
+      '⏰ *10:00 a 11:10 hs*',
+      '👩 Me atiende Milagros',
+      '💰 Total: $ 52.000',
+    ]);
+  });
+
+  it('con un solo nombre en la lista usa el nombre del servicio', () => {
+    const message = buildReservationMessage({ ...reservation, serviceNames: ['Kapping'] });
+    expect(message.match(/✨/g)).toHaveLength(1);
+    expect(message).toContain('✨ *Kapping*');
+  });
 });
 
 describe('links', () => {
@@ -152,6 +177,22 @@ describe('buildClientMessage', () => {
     expect(message).toContain('Te escribo de MiniMilagros para recordarte tu turno:');
     expect(message).toContain('⏰ *10:00 hs*');
     expect(message.endsWith('¡Te esperamos! 🌸')).toBe(true);
+  });
+
+  it('en un turno combinado nombra cada servicio en su renglón', () => {
+    const message = buildClientMessage({
+      ...base,
+      serviceName: 'Kapping + Cejas',
+      serviceNames: ['Kapping', 'Cejas'],
+      status: 'confirmed',
+    });
+
+    expect(message.split('\n').slice(2, 6)).toEqual([
+      '✨ *Kapping*',
+      '✨ *Cejas*',
+      '📅 *Martes 8 de diciembre*',
+      '⏰ *10:00 hs*',
+    ]);
   });
 
   it('ofrece otro horario si el turno se canceló', () => {

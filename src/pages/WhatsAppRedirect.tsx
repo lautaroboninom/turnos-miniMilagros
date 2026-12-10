@@ -17,6 +17,11 @@ export default function WhatsAppRedirect() {
   const location = useLocation();
   const stateReservation = (location.state as { reservation?: unknown } | null)?.reservation;
   const reservation = isReservationSummary(stateReservation) ? stateReservation : null;
+  // Viene del estado de navegación: se revisa antes de mostrarlo.
+  const rawServiceNames: unknown = reservation?.serviceNames;
+  const serviceNames = Array.isArray(rawServiceNames)
+    ? rawServiceNames.filter((name): name is string => typeof name === 'string' && name.trim() !== '')
+    : [];
 
   const { appUrl, webUrl } = useMemo(() => {
     const search = new URLSearchParams(location.search);
@@ -87,8 +92,12 @@ export default function WhatsAppRedirect() {
       {reservation && (
         <Card className="mt-6">
           <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2.5 text-sm">
-            <dt className="text-on-surface-variant">Servicio</dt>
-            <dd className="text-right font-medium text-on-surface">{reservation.serviceName}</dd>
+            <dt className="text-on-surface-variant">{serviceNames.length > 1 ? 'Servicios' : 'Servicio'}</dt>
+            <dd className="text-right font-medium text-on-surface">
+              {serviceNames.length > 1
+                ? serviceNames.map((name, index) => <span key={`${index}-${name}`} className="block">{name}</span>)
+                : reservation.serviceName}
+            </dd>
             <dt className="text-on-surface-variant">Fecha</dt>
             <dd className="text-right font-medium text-on-surface">{reservation.dateLabel}</dd>
             <dt className="text-on-surface-variant">Horario</dt>
