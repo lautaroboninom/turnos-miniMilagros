@@ -1,5 +1,5 @@
 import type { Appointment, AppointmentService, Service } from '../types';
-import { getEmployeeIdWithFallback } from './employees';
+import { getEmployeeIdWithFallback, getEmployeeNameWithFallback } from './employees';
 import { roundCurrency } from './format';
 
 /** Tope de servicios en un mismo turno (el mismo límite está en firestore.rules). */
@@ -9,7 +9,7 @@ export const MAX_SERVICES_PER_APPOINTMENT = 4;
 export const SERVICE_NAME_SEPARATOR = ' + ';
 
 /** Separador de los IDs en la dirección de la reserva: /reservar/id1,id2 */
-const SERVICE_IDS_SEPARATOR = ',';
+export const SERVICE_IDS_SEPARATOR = ',';
 
 type ServiceValues = Pick<Service, 'id' | 'name' | 'durationMinutes' | 'price'>;
 
@@ -60,6 +60,26 @@ export const getAddServiceBlock = (selected: readonly Service[], candidate: Serv
     return 'employee';
   }
   return null;
+};
+
+/**
+ * Por qué ese servicio no se puede sumar a los ya elegidos, dicho para la clienta ('' si se puede).
+ * `dayMinutes` es lo que dura la jornada: un turno más largo no entra en ningún día.
+ */
+export const getAddServiceBlockReason = (
+  selected: readonly Service[],
+  candidate: Service,
+  dayMinutes = Number.POSITIVE_INFINITY,
+): string => {
+  const block = getAddServiceBlock(selected, candidate);
+
+  if (block === 'employee') return `Atiende ${getEmployeeNameWithFallback(candidate)}: se reserva en otro turno.`;
+  if (block === 'limit') return `Hasta ${MAX_SERVICES_PER_APPOINTMENT} servicios por turno.`;
+  if (block === 'selected' || selected.length === 0) return '';
+
+  const totalMinutes = [...selected, candidate]
+    .reduce((total, service) => total + (Number(service.durationMinutes) || 0), 0);
+  return totalMinutes > dayMinutes ? 'No entra en el mismo día junto con lo que ya elegiste.' : '';
 };
 
 export const toAppointmentService = (service: ServiceValues): AppointmentService => ({

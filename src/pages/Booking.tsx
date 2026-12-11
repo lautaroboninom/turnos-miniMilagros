@@ -28,7 +28,7 @@ import {
 import {
   buildBookingPath,
   combineServices,
-  getAddServiceBlock,
+  getAddServiceBlockReason,
   isBookableService,
   MAX_SERVICES_PER_APPOINTMENT,
   parseServiceIdsParam,
@@ -50,6 +50,7 @@ import { getClosedDatesForEmployee } from '../lib/closedDays';
 import { formatDateLong, getDateKey, getTodayDateKey, parseDateKey } from '../lib/dates';
 import { getEmployeeIdWithFallback, getEmployeeNameWithFallback } from '../lib/employees';
 import { capitalize, formatCurrency, formatDuration } from '../lib/format';
+import { saveServiceSelection } from '../lib/serviceSelection';
 import { sortServices } from '../lib/services';
 import { getAvailabilityWindow, getContactWhatsAppPhone } from '../lib/studioSettings';
 import { centerInScroller, cn } from '../lib/utils';
@@ -164,6 +165,12 @@ export default function Booking() {
   const turn = useMemo(() => combineServices(selectedServices), [selectedServices]);
   const hasServices = selectedServices.length > 0;
   const isCombined = selectedServices.length > 1;
+
+  // La lista de servicios recuerda lo que se reserva acá: al volver siguen marcados.
+  useEffect(() => {
+    if (selectedServices.length > 0) saveServiceSelection(selectedServices.map((service) => service.id));
+  }, [selectedServices]);
+
   const employeeId = getEmployeeIdWithFallback(selectedServices[0]);
   const employeeName = getEmployeeNameWithFallback(selectedServices[0]);
   const settingsReady = settingsStatus === 'ready';
@@ -419,6 +426,9 @@ export default function Booking() {
         depositAlias: settings.depositAlias ?? '',
       };
 
+      // Reserva hecha: la lista de servicios vuelve a empezar sin nada marcado.
+      saveServiceSelection([]);
+
       // `booking` queda en true: la pantalla se reemplaza por la confirmación.
       navigate(buildWhatsAppRedirectPath(getContactWhatsAppPhone(settings), message), {
         replace: true,
@@ -464,18 +474,10 @@ export default function Booking() {
   const windowMinutes = getTimeValueMinutes(windowEnd) - getTimeValueMinutes(windowStart);
   const addOptions = sortServices(catalog.filter(isBookableService))
     .filter((service) => !selectedServices.some((entry) => entry.id === service.id))
-    .map((service) => {
-      const block = getAddServiceBlock(selectedServices, service);
-      const reason = block === 'employee'
-        ? `Atiende ${getEmployeeNameWithFallback(service)}: se reserva en otro turno.`
-        : block === 'limit'
-          ? `Hasta ${MAX_SERVICES_PER_APPOINTMENT} servicios por turno.`
-          : turn.durationMinutes + service.durationMinutes > windowMinutes
-            ? 'No entra en el mismo día junto con lo que ya elegiste.'
-            : '';
-
-      return { service, reason };
-    });
+    .map((service) => ({
+      service,
+      reason: getAddServiceBlockReason(selectedServices, service, windowMinutes),
+    }));
   const canAddService = selectedServices.length < MAX_SERVICES_PER_APPOINTMENT
     && addOptions.some((option) => !option.reason);
   const phoneValid = isValidClientPhone(phone);

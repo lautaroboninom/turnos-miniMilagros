@@ -4,6 +4,7 @@ import {
   buildBookingPath,
   combineServices,
   getAddServiceBlock,
+  getAddServiceBlockReason,
   getAppointmentServiceNames,
   getAppointmentServices,
   MAX_SERVICES_PER_APPOINTMENT,
@@ -72,6 +73,31 @@ describe('getAddServiceBlock', () => {
     expect(getAddServiceBlock([semi], semi)).toBe('selected');
     expect(getAddServiceBlock([semi], masajes)).toBe('employee');
     expect(getAddServiceBlock(['a', 'b', 'c', 'd'].map((id) => service({ id })), cejas)).toBe('limit');
+  });
+});
+
+describe('getAddServiceBlockReason', () => {
+  it('no pone reparos si se puede sumar, si ya está elegido o si es el primero', () => {
+    expect(getAddServiceBlockReason([semi], cejas)).toBe('');
+    expect(getAddServiceBlockReason([semi], semi)).toBe('');
+    expect(getAddServiceBlockReason([], masajes, 30)).toBe('');
+  });
+
+  it('avisa quién atiende cuando es de otra profesional', () => {
+    expect(getAddServiceBlockReason([semi], masajes)).toBe('Atiende Mariel: se reserva en otro turno.');
+    // Sin empleada asignada atiende Milagros.
+    expect(getAddServiceBlockReason([masajes], semi)).toBe('Atiende Milagros: se reserva en otro turno.');
+  });
+
+  it('avisa el tope de servicios por turno', () => {
+    const four = ['a', 'b', 'c', 'd'].map((id) => service({ id }));
+    expect(getAddServiceBlockReason(four, cejas)).toBe(`Hasta ${MAX_SERVICES_PER_APPOINTMENT} servicios por turno.`);
+  });
+
+  it('avisa cuando todo junto no entra en la jornada', () => {
+    // 35 + 35 minutos: entran justo en 70, no en 69.
+    expect(getAddServiceBlockReason([semi], cejas, 70)).toBe('');
+    expect(getAddServiceBlockReason([semi], cejas, 69)).toBe('No entra en el mismo día junto con lo que ya elegiste.');
   });
 });
 
