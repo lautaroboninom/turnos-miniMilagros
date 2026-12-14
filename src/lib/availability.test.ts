@@ -3,12 +3,14 @@ import {
   addMinutesToTime,
   buildShareWeekAvailability,
   findOverlappingAppointment,
+  findOverlappingClosedRange,
   getAvailableSlotsForDate,
   getSlotStatus,
   isOpenDay,
   isValidTimeValue,
   normalizeShareSlotTimes,
   SHARE_SLOT_TIMES,
+  timeRangesOverlap,
   type OverlapAppointment,
 } from './availability';
 
@@ -151,6 +153,69 @@ describe('días cerrados', () => {
     expect(week.map((day) => day.closed)).toEqual([false, true, false, false, false, false]);
     expect(week[1].slots).toEqual([{ time: '10:00', status: 'closed' }]);
     expect(week[2].slots).toEqual([{ time: '10:00', status: 'free' }]);
+  });
+});
+
+describe('horarios cerrados', () => {
+  // Martes 8 cerrado de 14 a 16.
+  const window = { ...WINDOW, closedRanges: [{ date: '2026-12-08', startTime: '14:00', endTime: '16:00' }] };
+
+  it('getSlotStatus cierra los turnos que tocan el horario, contando su duración', () => {
+    expect(getSlotStatus(TUESDAY, '14:00', 30, [], window)).toBe('closed');
+    expect(getSlotStatus(TUESDAY, '15:30', 30, [], window)).toBe('closed');
+    expect(getSlotStatus(TUESDAY, '13:30', 60, [], window)).toBe('closed');
+    expect(getSlotStatus(TUESDAY, '13:30', 30, [], window)).toBe('free');
+    expect(getSlotStatus(TUESDAY, '16:00', 30, [], window)).toBe('free');
+    expect(getSlotStatus(MONDAY, '14:00', 30, [], window)).toBe('free');
+  });
+
+  it('el día sigue abierto y ofrece el resto de los horarios', () => {
+    expect(isOpenDay(TUESDAY, window)).toBe(true);
+
+    const slots = getAvailableSlotsForDate(TUESDAY, 60, [], window);
+    expect(slots).toContain('13:00');
+    expect(slots).not.toContain('13:30');
+    expect(slots).not.toContain('14:00');
+    expect(slots).not.toContain('15:30');
+    expect(slots).toContain('16:00');
+  });
+
+  it('la placa muestra como no disponibles los horarios cerrados, sin cerrar el día', () => {
+    const week = buildShareWeekAvailability(MONDAY, 30, [], ['10:00', '14:00', '17:00'], window);
+
+    expect(week[1].closed).toBe(false);
+    expect(week[1].slots).toEqual([
+      { time: '10:00', status: 'free' },
+      { time: '14:00', status: 'closed' },
+      { time: '17:00', status: 'free' },
+    ]);
+  });
+});
+
+describe('findOverlappingClosedRange', () => {
+  const ranges = [
+    { date: '2026-12-08', startTime: '10:00', endTime: '11:00' },
+    { date: '2026-12-08', startTime: '14:00', endTime: '16:00' },
+  ];
+
+  it('devuelve el horario cerrado que toca el turno', () => {
+    expect(findOverlappingClosedRange('2026-12-08', '15:00', 90, ranges)).toEqual(ranges[1]);
+    expect(findOverlappingClosedRange('2026-12-08', '09:30', 45, ranges)).toEqual(ranges[0]);
+  });
+
+  it('no cuenta los turnos que terminan justo cuando empieza, ni otras fechas', () => {
+    expect(findOverlappingClosedRange('2026-12-08', '13:00', 60, ranges)).toBeUndefined();
+    expect(findOverlappingClosedRange('2026-12-08', '11:00', 60, ranges)).toBeUndefined();
+    expect(findOverlappingClosedRange('2026-12-09', '15:00', 30, ranges)).toBeUndefined();
+    expect(findOverlappingClosedRange('2026-12-08', '15:00', 30, undefined)).toBeUndefined();
+  });
+});
+
+describe('timeRangesOverlap', () => {
+  it('solo se pisan si comparten algún minuto', () => {
+    expect(timeRangesOverlap({ startTime: '10:00', endTime: '11:00' }, { startTime: '10:30', endTime: '12:00' })).toBe(true);
+    expect(timeRangesOverlap({ startTime: '10:00', endTime: '11:00' }, { startTime: '11:00', endTime: '12:00' })).toBe(false);
+    expect(timeRangesOverlap({ startTime: '10:00', endTime: 'x' }, { startTime: '10:30', endTime: '12:00' })).toBe(false);
   });
 });
 

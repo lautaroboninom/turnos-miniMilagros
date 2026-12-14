@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { capitalize, formatCurrency, formatDuration, formatTimeCompact, parseLocalizedNumber, roundCurrency } from './format';
+import {
+  capitalize,
+  formatCurrency,
+  formatDuration,
+  formatTimeCompact,
+  formatTimeRangeCompact,
+  formatTimeRangesLong,
+  joinWithAnd,
+  parseLocalizedNumber,
+  roundCurrency,
+} from './format';
 import {
   formatDateKeyShort,
   formatDateLong,
@@ -52,6 +62,31 @@ describe('formatTimeCompact', () => {
   it('deja tal cual un horario que no entiende', () => {
     expect(formatTimeCompact('')).toBe('');
     expect(formatTimeCompact('a las 5')).toBe('a las 5');
+  });
+});
+
+describe('formatTimeRangeCompact', () => {
+  it('pone "hs" una sola vez, al final', () => {
+    expect(formatTimeRangeCompact('14:00', '16:00')).toBe('14–16hs');
+    expect(formatTimeRangeCompact('09:30', '12:00')).toBe('9:30–12hs');
+    expect(formatTimeRangeCompact('14:00', '16:30')).toBe('14–16:30');
+  });
+});
+
+describe('joinWithAnd y formatTimeRangesLong', () => {
+  it('une con comas y una "y" final', () => {
+    expect(joinWithAnd([])).toBe('');
+    expect(joinWithAnd(['Ana'])).toBe('Ana');
+    expect(joinWithAnd(['Ana', 'Bea'])).toBe('Ana y Bea');
+    expect(joinWithAnd(['Ana', 'Bea', 'Caro'])).toBe('Ana, Bea y Caro');
+  });
+
+  it('describe uno o varios horarios', () => {
+    expect(formatTimeRangesLong([{ startTime: '14:00', endTime: '16:00' }])).toBe('de 14:00 a 16:00');
+    expect(formatTimeRangesLong([
+      { startTime: '10:00', endTime: '12:00' },
+      { startTime: '15:00', endTime: '17:00' },
+    ])).toBe('de 10:00 a 12:00 y de 15:00 a 17:00');
   });
 });
 

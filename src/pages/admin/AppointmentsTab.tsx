@@ -38,13 +38,21 @@ import type { AdminData } from '../../hooks/useAdminData';
 import { useAppointmentContacts, type AppointmentContact } from '../../hooks/useAppointmentContacts';
 import type { SettingsAutosave } from '../../hooks/useSettingsAutosave';
 import { getAppointmentServiceNames } from '../../lib/appointmentServices';
-import { findOverlappingAppointment, isBusinessDay, isValidTimeValue } from '../../lib/availability';
+import {
+  findOverlappingAppointment,
+  isBusinessDay,
+  isValidTimeValue,
+  timeRangesOverlap,
+  type ClosedTimeRange,
+  type TimeRange,
+} from '../../lib/availability';
 import {
   closeDay,
   getClosedDatesForEmployee,
+  getClosedRangesForEmployee,
   getClosuresByDate,
   MAX_CLOSED_DAYS,
-  reopenDay,
+  reopenClosures,
 } from '../../lib/closedDays';
 import {
   calculateBillingOverview,
@@ -66,12 +74,14 @@ import {
   shiftDateKeyByMonths,
 } from '../../lib/dates';
 import { getEmployeeIdWithFallback, resolveEmployeeName } from '../../lib/employees';
-import { capitalize, formatCurrency } from '../../lib/format';
+import { capitalize, formatCurrency, formatTimeRangesLong, joinWithAnd } from '../../lib/format';
+import { getAvailabilityWindow } from '../../lib/studioSettings';
 import { centerInScroller, cn } from '../../lib/utils';
 import { buildClientMessage, buildWhatsAppWebUrl } from '../../lib/whatsapp';
 import type { Appointment, ClosedDay } from '../../types';
 import AppointmentEditor, { type AppointmentSavedResult } from './AppointmentEditor';
 import BillingSummaryCard from './BillingSummaryCard';
+import CloseDayDialog from './CloseDayDialog';
 import { pluralize } from './constants';
 import DayAppointmentList from './DayAppointmentList';
 import MonthCalendar from './MonthCalendar';
@@ -151,20 +161,26 @@ type EditorTarget = { appointment: Appointment | null; date: string };
 
 type PaymentEditorTarget = { appointment: Appointment; mode: PaymentEditorMode };
 
-/** Aviso de un día cerrado. */
+/** Aviso de un cierre: el día entero o un horario. */
 type ClosureNotice = {
+  key: string;
   title: string;
   description: string;
-  /** A quién reabre el botón (null = el día entero). */
-  reopenEmployeeId: string | null;
+  /** Cierres que deshace "Reabrir". */
+  closures: ClosedDay[];
   /** Empleadas que no atienden (null = todo el estudio). */
   closedEmployeeIds: string[] | null;
+  /** Horario cerrado (null = el día entero). */
+  range: TimeRange | null;
 };
 
-/** "Ana", "Ana y Bea", "Ana, Bea y Caro" */
-const joinNames = (names: string[]) => (
-  names.length <= 1 ? names.join('') : `${names.slice(0, -1).join(', ')} y ${names[names.length - 1]}`
-);
+/** Día y agenda que se cierran desde el diálogo. */
+type CloseDayTarget = {
+  dateKey: string;
+  /** null = todo el estudio. */
+  employeeId: string | null;
+  employeeName: string | null;
+};
 
 type AppointmentsTabProps = {
   data: AdminData;
@@ -185,6 +201,7 @@ export default function AppointmentsTab({ data, autosave }: AppointmentsTabProps
   const toast = useToast();
   const editor = useEditorState<EditorTarget>();
   const paymentEditor = useEditorState<PaymentEditorTarget>();
+  const closeDayDialog = useEditorState<CloseDayTarget>();
   const stripRef = useRef<HTMLDivElement>(null);
   const calendarRef = useRef<HTMLDivElement>(null);
   const scrollToCalendarRef = useRef(false);
@@ -294,7 +311,7 @@ export default function AppointmentsTab({ data, autosave }: AppointmentsTabProps
       : employees.find((employee) => employee.id === activeFilter)?.name ?? null
   ), [activeFilter, employees]);
 
-  // Días cerrados. Mirando a una sola empleada, cuentan los del estudio y los de ella;
+  // Días y horarios cerrados. Mirando a una sola empleada, cuentan los del estudio y los de ella;
   // mirando a todas, solo los de todo el estudio.
   const closureEmployeeId = activeFilter === ALL_EMPLOYEES ? null : activeFilter;
   const closuresByDate = useMemo(() => getClosuresByDate(settings.closedDays), [settings.closedDays]);
@@ -302,41 +319,92 @@ export default function AppointmentsTab({ data, autosave }: AppointmentsTabProps
     () => new Set(getClosedDatesForEmployee(settings.closedDays, closureEmployeeId)),
     [settings.closedDays, closureEmployeeId],
   );
+  const closedRangesByDate = useMemo(() => {
+    const rangesByDate = new Map<string, ClosedTimeRange[]>();
+    getClosedRangesForEmployee(settings.closedDays, closureEmployeeId).forEach((range) => {
+      rangesByDate.set(range.date, [...(rangesByDate.get(range.date) ?? []), range]);
+    });
+    return rangesByDate;
+  }, [settings.closedDays, closureEmployeeId]);
 
-  const describeClosure = (dateKey: string): ClosureNotice | null => {
+  /** Un aviso por cierre de ese día, cada uno con lo que reabre su botón. */
+  const describeClosures = (dateKey: string): ClosureNotice[] => {
     const closure = closuresByDate.get(dateKey);
-    if (!closure) return null;
+    if (!closure) return [];
 
     if (closure.studio) {
-      return {
+      return [{
+        key: 'estudio',
         title: 'Día cerrado',
         description: 'La web no ofrece turnos este día.',
-        reopenEmployeeId: null,
+        closures: [{ date: dateKey }],
         closedEmployeeIds: null,
-      };
+        range: null,
+      }];
     }
 
-    if (closureEmployeeId) {
-      return closure.employeeIds.includes(closureEmployeeId)
-        ? {
-          title: `${filteredEmployeeName ?? 'Esta empleada'} no atiende este día`,
-          description: 'La web no ofrece sus turnos este día.',
-          reopenEmployeeId: closureEmployeeId,
-          closedEmployeeIds: [closureEmployeeId],
-        }
-        : null;
+    const notices: ClosureNotice[] = [];
+
+    // Empleadas que no atienden en todo el día (mirando a una sola, solo ella).
+    const dayOffEmployees = employees.filter((employee) => (
+      closure.employeeIds.includes(employee.id)
+      && (closureEmployeeId === null || employee.id === closureEmployeeId)
+    ));
+    if (dayOffEmployees.length > 0) {
+      notices.push({
+        key: 'empleadas',
+        title: `${joinWithAnd(dayOffEmployees.map((employee) => employee.name))} no ${dayOffEmployees.length === 1 ? 'atiende' : 'atienden'} este día`,
+        description: 'La web no ofrece sus turnos este día.',
+        closures: dayOffEmployees.map((employee) => ({ date: dateKey, employeeId: employee.id })),
+        closedEmployeeIds: dayOffEmployees.map((employee) => employee.id),
+        range: null,
+      });
     }
 
-    const closedEmployees = employees.filter((employee) => closure.employeeIds.includes(employee.id));
-    if (closedEmployees.length === 0) return null;
+    closure.ranges.forEach((entry) => {
+      const range = { startTime: entry.startTime, endTime: entry.endTime };
+      const rangeLabel = formatTimeRangesLong([range]);
 
-    return {
-      title: `${joinNames(closedEmployees.map((employee) => employee.name))} no ${closedEmployees.length === 1 ? 'atiende' : 'atienden'} este día`,
-      description: 'La web no ofrece sus turnos este día.',
-      reopenEmployeeId: null,
-      closedEmployeeIds: closedEmployees.map((employee) => employee.id),
-    };
+      if (!entry.employeeId) {
+        notices.push({
+          key: `estudio-${range.startTime}`,
+          title: `Cerrado ${rangeLabel}`,
+          description: 'La web no ofrece turnos en ese horario.',
+          closures: [entry],
+          closedEmployeeIds: null,
+          range,
+        });
+        return;
+      }
+
+      if (closureEmployeeId !== null && entry.employeeId !== closureEmployeeId) return;
+      const employee = employees.find((candidate) => candidate.id === entry.employeeId);
+      if (!employee) return;
+
+      notices.push({
+        key: `${employee.id}-${range.startTime}`,
+        title: `${employee.name} no atiende ${rangeLabel}`,
+        description: 'La web no ofrece sus turnos en ese horario.',
+        closures: [entry],
+        closedEmployeeIds: [employee.id],
+        range,
+      });
+    });
+
+    return notices;
   };
+
+  /** Turnos activos de ese día (en la agenda que se mira) que caen en el cierre. */
+  const countActiveAppointments = (
+    dateKey: string,
+    range: TimeRange | null,
+    employeeIds: string[] | null = null,
+  ) => visibleAppointments.filter((appointment) => (
+    appointment.date === dateKey
+    && appointment.status !== 'cancelled'
+    && (employeeIds === null || employeeIds.includes(getEmployeeIdWithFallback(appointment)))
+    && (range === null || timeRangesOverlap(appointment, range))
+  )).length;
 
   /** Se puede cerrar desde hoy en adelante, si se atiende ese día y todavía no está cerrado. */
   const canCloseDay = (dateKey: string) => (
@@ -541,47 +609,32 @@ export default function AppointmentsTab({ data, autosave }: AppointmentsTabProps
     }
   };
 
-  const handleCloseDay = async (dateKey: string) => {
+  /** Pregunta si se cierra el día entero o solo un horario (para la agenda que se mira). */
+  const handleCloseDay = (dateKey: string) => {
     if (closureSaving) return;
     setActionError('');
-
-    const activeCount = statsByDate.get(dateKey)?.active ?? 0;
-    const dateLabel = formatDateKeyLong(dateKey);
-    const proceed = await confirm({
-      title: closureEmployeeId && filteredEmployeeName
-        ? `¿Cerrar el ${dateLabel} para ${filteredEmployeeName}?`
-        : `¿Cerrar el ${dateLabel}?`,
-      description: (
-        <>
-          <p>
-            {closureEmployeeId && filteredEmployeeName
-              ? `La web no va a ofrecer turnos con ${filteredEmployeeName} ese día.`
-              : 'La web no va a ofrecer turnos ese día.'}
-            {' '}Desde el panel vas a poder seguir cargando turnos, y lo podés reabrir cuando quieras.
-          </p>
-          {activeCount > 0 && (
-            <p className="mt-2 font-medium text-on-surface">
-              {activeCount === 1
-                ? 'Ese día ya tiene 1 turno activo: no se cancela solo. Avisale a la clienta o reprogramalo.'
-                : `Ese día ya tiene ${activeCount} turnos activos: no se cancelan solos. Avisales a las clientas o reprogramalos.`}
-            </p>
-          )}
-        </>
-      ),
-      confirmLabel: 'Cerrar día',
-      cancelLabel: 'Volver',
+    closeDayDialog.open({
+      dateKey,
+      employeeId: closureEmployeeId,
+      employeeName: closureEmployeeId ? filteredEmployeeName : null,
     });
-    if (!proceed) return;
+  };
 
+  const confirmCloseDay = async ({ dateKey, employeeId }: CloseDayTarget, range: TimeRange | null) => {
+    closeDayDialog.close();
     await saveClosedDays(
-      (closedDays) => closeDay(closedDays, dateKey, closureEmployeeId, todayKey),
-      'Día cerrado: la web ya no ofrece turnos.',
+      (closedDays) => closeDay(closedDays, dateKey, employeeId, todayKey, range),
+      range
+        ? `Horario cerrado: la web ya no ofrece turnos ${formatTimeRangesLong([range])}.`
+        : 'Día cerrado: la web ya no ofrece turnos.',
     );
   };
 
-  const handleReopenDay = (dateKey: string, employeeId: string | null) => saveClosedDays(
-    (closedDays) => reopenDay(closedDays, dateKey, employeeId),
-    'Día reabierto: la web vuelve a ofrecer turnos.',
+  const handleReopen = (notice: ClosureNotice) => saveClosedDays(
+    (closedDays) => reopenClosures(closedDays, notice.closures),
+    notice.range
+      ? 'Horario reabierto: la web vuelve a ofrecer esos turnos.'
+      : 'Día reabierto: la web vuelve a ofrecer turnos.',
   );
 
   const handlePaymentSaved = ({ message, warning }: { message: string; warning?: string }) => {
@@ -636,26 +689,22 @@ export default function AppointmentsTab({ data, autosave }: AppointmentsTabProps
     );
   };
 
-  /** Recordatorio de los turnos que quedaron en un día cerrado (no se cancelan solos). */
-  const describeClosedDayAppointments = (dateKey: string, { closedEmployeeIds }: ClosureNotice) => {
+  /** Recordatorio de los turnos que quedaron adentro de un cierre (no se cancelan solos). */
+  const describeClosedDayAppointments = (dateKey: string, { closedEmployeeIds, range }: ClosureNotice) => {
     if (!appointmentsLoaded || dateKey < todayKey) return '';
 
-    const activeCount = visibleAppointments.filter((appointment) => (
-      appointment.date === dateKey
-      && appointment.status !== 'cancelled'
-      && (closedEmployeeIds === null || closedEmployeeIds.includes(getEmployeeIdWithFallback(appointment)))
-    )).length;
+    const activeCount = countActiveAppointments(dateKey, range, closedEmployeeIds);
+    const where = range ? ' en ese horario' : '';
 
     if (activeCount === 0) return '';
     return activeCount === 1
-      ? 'Queda 1 turno activo: avisale a la clienta o reprogramalo.'
-      : `Quedan ${activeCount} turnos activos: avisales a las clientas o reprogramalos.`;
+      ? `Queda 1 turno activo${where}: avisale a la clienta o reprogramalo.`
+      : `Quedan ${activeCount} turnos activos${where}: avisales a las clientas o reprogramalos.`;
   };
 
   const renderMonthDayDetail = (dateKey: string, headingId: string) => {
     const isDetailToday = dateKey === todayKey;
-    const closureNotice = describeClosure(dateKey);
-    const closedAppointmentsNote = closureNotice ? describeClosedDayAppointments(dateKey, closureNotice) : '';
+    const closureNotices = describeClosures(dateKey);
     const showEmployee = hasManyEmployees && activeFilter === ALL_EMPLOYEES;
     const compactSummary = !appointmentsLoaded
       ? 'Cargando…'
@@ -684,9 +733,9 @@ export default function AppointmentsTab({ data, autosave }: AppointmentsTabProps
             <button
               type="button"
               disabled={closureSaving || !appointmentsLoaded}
-              onClick={() => void handleCloseDay(dateKey)}
+              onClick={() => handleCloseDay(dateKey)}
               aria-label={closureEmployeeId && filteredEmployeeName ? `Cerrar el día para ${filteredEmployeeName}` : 'Cerrar el día'}
-              title="Cerrar el día: la web no ofrece turnos"
+              title="Cerrar el día entero o un horario: la web no ofrece esos turnos"
               className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-outline-variant bg-white px-2 text-xs font-medium text-on-surface transition-colors hover:border-primary-dim hover:text-primary disabled:pointer-events-none disabled:opacity-50"
             >
               {closureSaving ? (
@@ -716,29 +765,35 @@ export default function AppointmentsTab({ data, autosave }: AppointmentsTabProps
           </button>
         </div>
 
-        {closureNotice && (
-          <div
-            role="status"
-            className="mt-2 flex items-center gap-2 rounded-md bg-warning-container px-2.5 py-1.5 text-xs leading-snug text-warning"
-          >
-            <CalendarOff aria-hidden="true" className="size-3.5 shrink-0" />
-            <p className="min-w-0 flex-1">
-              <span className="font-semibold">{closureNotice.title}.</span> {closureNotice.description}
-              {closedAppointmentsNote ? ` ${closedAppointmentsNote}` : ''}
-            </p>
-            {dateKey >= todayKey && (
-              <button
-                type="button"
-                disabled={closureSaving}
-                onClick={() => void handleReopenDay(dateKey, closureNotice.reopenEmployeeId)}
-                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-warning/30 bg-white px-2 text-xs font-medium text-on-surface transition-colors hover:border-warning/60 disabled:pointer-events-none disabled:opacity-50"
-              >
-                {closureSaving && <LoaderCircle aria-hidden="true" className="size-3.5 animate-spin" />}
-                Reabrir
-              </button>
-            )}
-          </div>
-        )}
+        {closureNotices.map((notice) => {
+          const closedAppointmentsNote = describeClosedDayAppointments(dateKey, notice);
+
+          return (
+            <div
+              key={notice.key}
+              role="status"
+              className="mt-2 flex items-center gap-2 rounded-md bg-warning-container px-2.5 py-1.5 text-xs leading-snug text-warning"
+            >
+              <CalendarOff aria-hidden="true" className="size-3.5 shrink-0" />
+              <p className="min-w-0 flex-1">
+                <span className="font-semibold">{notice.title}.</span> {notice.description}
+                {closedAppointmentsNote ? ` ${closedAppointmentsNote}` : ''}
+              </p>
+              {dateKey >= todayKey && (
+                <button
+                  type="button"
+                  disabled={closureSaving}
+                  onClick={() => void handleReopen(notice)}
+                  aria-label={notice.range ? `Reabrir ${formatTimeRangesLong([notice.range])}` : undefined}
+                  className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-warning/30 bg-white px-2 text-xs font-medium text-on-surface transition-colors hover:border-warning/60 disabled:pointer-events-none disabled:opacity-50"
+                >
+                  {closureSaving && <LoaderCircle aria-hidden="true" className="size-3.5 animate-spin" />}
+                  Reabrir
+                </button>
+              )}
+            </div>
+          );
+        })}
 
         {actionError && <Notice tone="error" className="mt-2">{actionError}</Notice>}
 
@@ -892,8 +947,8 @@ export default function AppointmentsTab({ data, autosave }: AppointmentsTabProps
     );
   };
 
-  const dayClosureNotice = isMonthView ? null : describeClosure(selectedDate);
-  const dayClosedAppointmentsNote = dayClosureNotice ? describeClosedDayAppointments(selectedDate, dayClosureNotice) : '';
+  const dayClosureNotices = isMonthView ? [] : describeClosures(selectedDate);
+  const closeDayTarget = closeDayDialog.state?.value;
 
   return (
     <div>
@@ -1021,6 +1076,7 @@ export default function AppointmentsTab({ data, autosave }: AppointmentsTabProps
             todayKey={todayKey}
             appointments={visibleAppointments}
             closedDates={closedDateKeys}
+            closedRanges={closedRangesByDate}
             loaded={appointmentsLoaded}
             onToggleDay={toggleMonthDay}
             renderDayDetail={renderMonthDayDetail}
@@ -1090,6 +1146,11 @@ export default function AppointmentsTab({ data, autosave }: AppointmentsTabProps
                 const isSelected = dateKey === selectedDate;
                 const isDayOff = closedDateKeys.has(dateKey);
                 const isClosed = isDayOff || !isBusinessDay(date);
+                const dayClosedRanges = isDayOff ? [] : closedRangesByDate.get(dateKey) ?? [];
+                const hasClosure = isDayOff || dayClosedRanges.length > 0;
+                const closureLabel = isDayOff
+                  ? ', cerrado'
+                  : dayClosedRanges.length > 0 ? `, cerrado ${formatTimeRangesLong(dayClosedRanges)}` : '';
                 const isDayToday = dateKey === todayKey;
                 const countLabel = stats ? pluralize(stats.active, 'turno', 'turnos') : 'sin turnos';
                 const pendingLabel = stats?.pending ? `, ${pluralize(stats.pending, 'pendiente', 'pendientes')}` : '';
@@ -1100,7 +1161,7 @@ export default function AppointmentsTab({ data, autosave }: AppointmentsTabProps
                     type="button"
                     onClick={() => changeDate(dateKey)}
                     aria-pressed={isSelected}
-                    aria-label={`${capitalize(formatDateKeyLong(dateKey))}${isDayToday ? ' (hoy)' : ''}${isDayOff ? ', cerrado' : ''}: ${countLabel}${pendingLabel}`}
+                    aria-label={`${capitalize(formatDateKeyLong(dateKey))}${isDayToday ? ' (hoy)' : ''}${closureLabel}: ${countLabel}${pendingLabel}`}
                     className={cn(
                       'relative flex min-h-16 min-w-[3.25rem] shrink-0 flex-col items-center justify-center rounded-control border px-1.5 py-1.5 transition-colors',
                       isSelected
@@ -1115,10 +1176,10 @@ export default function AppointmentsTab({ data, autosave }: AppointmentsTabProps
                     </span>
                     <span className="font-serif text-lg leading-tight">{format(date, 'd')}</span>
                     <span aria-hidden="true" className="mt-0.5 flex h-4 items-center justify-center gap-0.5">
-                      {isDayOff && (
+                      {hasClosure && (
                         <CalendarOff className={cn('size-3.5', isSelected ? 'text-white/85' : 'text-warning')} />
                       )}
-                      {(stats || !isDayOff) && (
+                      {(stats || !hasClosure) && (
                         <span
                           className={cn(
                             'min-w-5 rounded-full px-1 text-[11px] font-semibold leading-4',
@@ -1168,8 +1229,8 @@ export default function AppointmentsTab({ data, autosave }: AppointmentsTabProps
                   className="ml-auto"
                   loading={closureSaving}
                   disabled={!appointmentsLoaded}
-                  title="La web deja de ofrecer turnos ese día"
-                  onClick={() => void handleCloseDay(selectedDate)}
+                  title="La web deja de ofrecer turnos ese día, o en un horario"
+                  onClick={() => handleCloseDay(selectedDate)}
                 >
                   {closureEmployeeId && filteredEmployeeName ? `Cerrar día de ${filteredEmployeeName}` : 'Cerrar día'}
                 </Button>
@@ -1177,25 +1238,33 @@ export default function AppointmentsTab({ data, autosave }: AppointmentsTabProps
             </div>
           </Card>
 
-          {dayClosureNotice && (
-            <Notice
-              tone="warning"
-              title={dayClosureNotice.title}
-              className="mb-5"
-              action={selectedDate >= todayKey ? (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  loading={closureSaving}
-                  onClick={() => void handleReopenDay(selectedDate, dayClosureNotice.reopenEmployeeId)}
-                >
-                  Reabrir día
-                </Button>
-              ) : undefined}
-            >
-              {dayClosureNotice.description}
-              {dayClosedAppointmentsNote ? ` ${dayClosedAppointmentsNote}` : ''}
-            </Notice>
+          {dayClosureNotices.length > 0 && (
+            <div className="mb-5 space-y-2">
+              {dayClosureNotices.map((notice) => {
+                const closedAppointmentsNote = describeClosedDayAppointments(selectedDate, notice);
+
+                return (
+                  <Notice
+                    key={notice.key}
+                    tone="warning"
+                    title={notice.title}
+                    action={selectedDate >= todayKey ? (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        loading={closureSaving}
+                        onClick={() => void handleReopen(notice)}
+                      >
+                        {notice.range ? 'Reabrir horario' : 'Reabrir día'}
+                      </Button>
+                    ) : undefined}
+                  >
+                    {notice.description}
+                    {closedAppointmentsNote ? ` ${closedAppointmentsNote}` : ''}
+                  </Notice>
+                );
+              })}
+            </div>
           )}
 
           {!appointmentsLoaded ? (
@@ -1244,6 +1313,19 @@ export default function AppointmentsTab({ data, autosave }: AppointmentsTabProps
           data={data}
           settings={settings}
           onSaved={handleSaved}
+        />
+      )}
+
+      {closeDayDialog.state && closeDayTarget && (
+        <CloseDayDialog
+          key={closeDayDialog.state.key}
+          open={closeDayDialog.state.open}
+          onClose={closeDayDialog.close}
+          dateKey={closeDayTarget.dateKey}
+          employeeName={closeDayTarget.employeeName}
+          availabilityWindow={getAvailabilityWindow(settings)}
+          countActiveAppointments={(range) => countActiveAppointments(closeDayTarget.dateKey, range)}
+          onConfirm={(range) => void confirmCloseDay(closeDayTarget, range)}
         />
       )}
 

@@ -46,13 +46,12 @@ import {
   type AvailabilityWindow,
   type OverlapAppointment,
 } from '../lib/availability';
-import { getClosedDatesForEmployee } from '../lib/closedDays';
 import { formatDateLong, getDateKey, getTodayDateKey, parseDateKey } from '../lib/dates';
 import { getEmployeeIdWithFallback, getEmployeeNameWithFallback } from '../lib/employees';
 import { capitalize, formatCurrency, formatDuration } from '../lib/format';
 import { saveServiceSelection } from '../lib/serviceSelection';
 import { sortServices } from '../lib/services';
-import { getAvailabilityWindow, getContactWhatsAppPhone } from '../lib/studioSettings';
+import { getContactWhatsAppPhone, getEmployeeAvailabilityWindow } from '../lib/studioSettings';
 import { centerInScroller, cn } from '../lib/utils';
 import {
   buildReservationMessage,
@@ -174,18 +173,14 @@ export default function Booking() {
   const employeeId = getEmployeeIdWithFallback(selectedServices[0]);
   const employeeName = getEmployeeNameWithFallback(selectedServices[0]);
   const settingsReady = settingsStatus === 'ready';
-  const { startTime: windowStart, endTime: windowEnd } = getAvailabilityWindow(settings);
-  // Días que el estudio (o quien atiende estos servicios) cerró desde el panel.
-  const closedDatesKey = getClosedDatesForEmployee(settings.closedDays, employeeId).join(',');
-  // Depende de los valores (no del objeto) para no re-suscribirse con cada snapshot.
-  const availabilityWindow = useMemo<AvailabilityWindow>(
-    () => ({
-      startTime: windowStart,
-      endTime: windowEnd,
-      closedDates: closedDatesKey ? closedDatesKey.split(',') : [],
-    }),
-    [windowStart, windowEnd, closedDatesKey],
+  // Horario de atención, más los días y horarios que el estudio (o quien atiende estos servicios)
+  // cerró desde el panel. Depende de los valores (no del objeto) para no re-suscribirse con cada snapshot.
+  const availabilityWindowKey = JSON.stringify(getEmployeeAvailabilityWindow(settings, employeeId));
+  const availabilityWindow = useMemo(
+    () => JSON.parse(availabilityWindowKey) as AvailabilityWindow,
+    [availabilityWindowKey],
   );
+  const { startTime: windowStart, endTime: windowEnd } = availabilityWindow;
 
   const totalDuration = turn.durationMinutes;
   const slotsKey = `${selectedDateKey}|${employeeId}|${totalDuration}`;

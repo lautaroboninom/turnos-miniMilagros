@@ -12,11 +12,24 @@ export const MAX_SHARE_SLOT_TIMES = 8;
 
 export type ShareSlotStatus = 'free' | 'booked' | 'past' | 'closed';
 
+/** Un horario del día: de `startTime` a `endTime` (HH:mm; a `endTime` ya termina). */
+export interface TimeRange {
+  startTime: string;
+  endTime: string;
+}
+
+/** Horario sin atención de una fecha puntual (YYYY-MM-DD). */
+export interface ClosedTimeRange extends TimeRange {
+  date: string;
+}
+
 export interface AvailabilityWindow {
   startTime: string;
   endTime: string;
   /** Fechas (YYYY-MM-DD) sin atención para la agenda que se mira, además de los domingos. */
   closedDates?: readonly string[];
+  /** Horarios cerrados de algunos días: no se ofrece ningún turno que los toque. */
+  closedRanges?: readonly ClosedTimeRange[];
 }
 
 export const DEFAULT_AVAILABILITY_WINDOW: AvailabilityWindow = {
@@ -115,6 +128,35 @@ export const findOverlappingAppointment = <T extends OverlapAppointment>(
   });
 };
 
+/** ¿Se pisan los dos horarios? Que uno empiece justo cuando termina el otro no cuenta. */
+export const timeRangesOverlap = (a: TimeRange, b: TimeRange) => (
+  isValidTimeValue(a.startTime) && isValidTimeValue(a.endTime)
+  && isValidTimeValue(b.startTime) && isValidTimeValue(b.endTime)
+  && getTimeValueMinutes(a.startTime) < getTimeValueMinutes(b.endTime)
+  && getTimeValueMinutes(b.startTime) < getTimeValueMinutes(a.endTime)
+);
+
+/** Primer horario cerrado de esa fecha que toca un turno de `startTime` con esa duración. */
+export const findOverlappingClosedRange = (
+  dateKey: string,
+  startTime: string,
+  durationMinutes: number,
+  closedRanges: readonly ClosedTimeRange[] | undefined,
+): ClosedTimeRange | undefined => {
+  if (!closedRanges?.length || !isValidTimeValue(startTime)) return undefined;
+
+  const turnStart = getTimeValueMinutes(startTime);
+  const turnEnd = turnStart + durationMinutes;
+
+  return closedRanges.find((range) => (
+    range.date === dateKey
+    && isValidTimeValue(range.startTime)
+    && isValidTimeValue(range.endTime)
+    && getTimeValueMinutes(range.startTime) < turnEnd
+    && turnStart < getTimeValueMinutes(range.endTime)
+  ));
+};
+
 export const normalizeShareSlotTimes = (slotTimes: unknown): string[] => {
   const source = Array.isArray(slotTimes) ? slotTimes : SHARE_SLOT_TIMES;
   const uniqueTimes = new Set<string>();
@@ -183,7 +225,11 @@ export const getSlotStatus = (
   appointments: AvailabilityAppointment[],
   availabilityWindow: AvailabilityWindow = DEFAULT_AVAILABILITY_WINDOW,
 ): ShareSlotStatus => {
-  if (!isOpenDay(date, availabilityWindow) || !slotFitsWithinAvailabilityWindow(startTime, durationMinutes, availabilityWindow)) {
+  if (
+    !isOpenDay(date, availabilityWindow)
+    || !slotFitsWithinAvailabilityWindow(startTime, durationMinutes, availabilityWindow)
+    || findOverlappingClosedRange(getDateKey(date), startTime, durationMinutes, availabilityWindow.closedRanges)
+  ) {
     return 'closed';
   }
 

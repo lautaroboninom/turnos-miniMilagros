@@ -101,10 +101,17 @@ export interface GalleryImage {
 
 export type ShareBackgroundImageSourceType = 'library' | 'url' | 'upload';
 
-/** Día sin atención: la web no ofrece turnos. Sin `employeeId` vale para todo el estudio. */
+/**
+ * Cierre puntual: la web no ofrece turnos. Sin `employeeId` vale para todo el estudio;
+ * sin horario cierra el día entero, y con `startTime` y `endTime`, solo ese horario.
+ */
 export interface ClosedDay {
   date: string; // YYYY-MM-DD
   employeeId?: string;
+  /** Desde qué hora (HH:mm) está cerrado. Va siempre junto con `endTime`. */
+  startTime?: string;
+  /** Hasta qué hora (HH:mm): a esa hora ya se vuelve a atender. */
+  endTime?: string;
 }
 
 export interface StudioSettings {
@@ -114,7 +121,7 @@ export interface StudioSettings {
   shareSlotTimes?: string[];
   availabilityStartTime?: string;
   availabilityEndTime?: string;
-  /** Días cerrados puntuales (además de los domingos), elegidos desde Turnos. */
+  /** Días u horarios cerrados puntuales (además de los domingos), elegidos desde Turnos. */
   closedDays?: ClosedDay[];
   shareBackgroundImageUrl?: string;
   shareBackgroundImageSourceType?: ShareBackgroundImageSourceType;

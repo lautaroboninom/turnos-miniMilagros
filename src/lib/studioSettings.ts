@@ -14,7 +14,7 @@ import {
   normalizeShareSlotTimes,
   type AvailabilityWindow,
 } from './availability';
-import { getClosedDatesForEmployee, normalizeClosedDays } from './closedDays';
+import { getClosedDatesForEmployee, getClosedRangesForEmployee, normalizeClosedDays } from './closedDays';
 import { isValidHttpUrl } from './images';
 import { isValidWhatsAppPhone, normalizeWhatsAppPhone } from './whatsapp';
 
@@ -193,14 +193,19 @@ export const getAvailabilityWindow = (
   };
 };
 
-/** Horario de atención más los días cerrados que le tocan a esa empleada. */
+/** Horario de atención más los días y horarios cerrados que le tocan a esa empleada. */
 export const getEmployeeAvailabilityWindow = (
   source: Partial<StudioSettings> | null | undefined,
   employeeId: string,
-): AvailabilityWindow => ({
-  ...getAvailabilityWindow(source),
-  closedDates: getClosedDatesForEmployee(normalizeClosedDays(source?.closedDays), employeeId),
-});
+): AvailabilityWindow => {
+  const closedDays = normalizeClosedDays(source?.closedDays);
+
+  return {
+    ...getAvailabilityWindow(source),
+    closedDates: getClosedDatesForEmployee(closedDays, employeeId),
+    closedRanges: getClosedRangesForEmployee(closedDays, employeeId),
+  };
+};
 
 /** WhatsApp del estudio listo para usar (con respaldo si el guardado no es válido). */
 export const getContactWhatsAppPhone = (source?: Partial<StudioSettings> | null) => {

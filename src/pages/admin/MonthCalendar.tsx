@@ -1,8 +1,8 @@
 import { Fragment, useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { format } from 'date-fns';
-import { isBusinessDay } from '../../lib/availability';
+import { isBusinessDay, type TimeRange } from '../../lib/availability';
 import { formatDateKeyLong, getMonthGridWeeks, getMonthPrefix, parseDateKey } from '../../lib/dates';
-import { capitalize, formatTimeCompact } from '../../lib/format';
+import { capitalize, formatTimeCompact, formatTimeRangeCompact, formatTimeRangesLong } from '../../lib/format';
 import { cn } from '../../lib/utils';
 import type { Appointment } from '../../types';
 import { pluralize } from './constants';
@@ -36,6 +36,8 @@ type MonthCalendarProps = {
   appointments: Appointment[];
   /** Fechas (YYYY-MM-DD) cerradas desde el panel para la agenda que se mira. */
   closedDates: ReadonlySet<string>;
+  /** Horarios cerrados (sin cerrar el día entero) por fecha, para la agenda que se mira. */
+  closedRanges: ReadonlyMap<string, readonly TimeRange[]>;
   loaded: boolean;
   onToggleDay: (dateKey: string) => void;
   renderDayDetail: (dateKey: string, headingId: string) => ReactNode;
@@ -48,6 +50,7 @@ export default function MonthCalendar({
   todayKey,
   appointments,
   closedDates,
+  closedRanges,
   loaded,
   onToggleDay,
   renderDayDetail,
@@ -124,6 +127,10 @@ export default function MonthCalendar({
                 const isExpanded = dateKey === expandedDate;
                 const isDayOff = closedDates.has(dateKey);
                 const isClosed = isDayOff || !isBusinessDay(date);
+                const dayClosedRanges = isDayOff ? [] : closedRanges.get(dateKey) ?? [];
+                const closureLabel = isDayOff
+                  ? ', cerrado'
+                  : dayClosedRanges.length > 0 ? `, cerrado ${formatTimeRangesLong(dayClosedRanges)}` : '';
                 const countLabel = !loaded
                   ? ''
                   : `: ${dayAppointments.length > 0 ? pluralize(dayAppointments.length, 'turno', 'turnos') : 'sin turnos'}${
@@ -138,7 +145,7 @@ export default function MonthCalendar({
                     aria-expanded={isExpanded}
                     aria-controls={isExpanded ? DETAIL_PANEL_ID : undefined}
                     aria-current={isToday ? 'date' : undefined}
-                    aria-label={`${capitalize(formatDateKeyLong(dateKey))}${isToday ? ' (hoy)' : ''}${isDayOff ? ', cerrado' : ''}${countLabel}. ${
+                    aria-label={`${capitalize(formatDateKeyLong(dateKey))}${isToday ? ' (hoy)' : ''}${closureLabel}${countLabel}. ${
                       isExpanded ? 'Ocultar turnos del día' : 'Ver turnos del día'
                     }`}
                     className={cn(
@@ -168,12 +175,18 @@ export default function MonthCalendar({
                       </span>
                     </span>
 
-                    {isDayOff && (
+                    {(isDayOff || dayClosedRanges.length > 0) && (
                       <span
                         aria-hidden="true"
                         className="rounded-[0.3rem] bg-warning-container px-0.5 text-center text-[10px] font-semibold leading-tight text-warning sm:px-1 sm:text-[11px]"
                       >
                         Cerrado
+                        {dayClosedRanges.map((range, index) => (
+                          <Fragment key={range.startTime}>
+                            {index > 0 ? ',' : ''}{' '}
+                            <span className="whitespace-nowrap">{formatTimeRangeCompact(range.startTime, range.endTime)}</span>
+                          </Fragment>
+                        ))}
                       </span>
                     )}
 

@@ -32,13 +32,14 @@ import {
 import {
   addMinutesToTime,
   findOverlappingAppointment,
+  findOverlappingClosedRange,
   getAvailableSlotsForDate,
   isBusinessDay,
   isValidTimeValue,
   slotFitsWithinAvailabilityWindow,
 } from '../../lib/availability';
 import { buildBillingFirestoreFields, hasRecordedDeposit, hasRecordedServicePayment, MAX_BILLING_AMOUNT } from '../../lib/billing';
-import { isDayClosed } from '../../lib/closedDays';
+import { getClosedRangesForEmployee, isDayClosed } from '../../lib/closedDays';
 import { getTodayDateKey, isValidDateKey, parseDateKey } from '../../lib/dates';
 import { getEmployeeIdWithFallback, getEmployeeNameWithFallback } from '../../lib/employees';
 import { formatCurrency, formatDuration, parseLocalizedNumber, roundCurrency } from '../../lib/format';
@@ -269,10 +270,11 @@ export default function AppointmentEditor({
     : null;
   const availabilityWindow = getAvailabilityWindow(settings);
   const { startTime: windowStart, endTime: windowEnd } = availabilityWindow;
+  const { closedDays } = settings;
   // Día cerrado desde el panel (para todo el estudio o para la empleada elegida).
-  const draftDayClosed = isValidDateKey(draft.date) && isDayClosed(settings.closedDays, draft.date, draft.employeeId);
+  const draftDayClosed = isValidDateKey(draft.date) && isDayClosed(closedDays, draft.date, draft.employeeId);
 
-  // Horarios libres de la empleada ese día, para elegir con un toque.
+  // Horarios libres de la empleada ese día, para elegir con un toque (sin los horarios cerrados).
   const freeSlots = useMemo(() => {
     if (!draftDuration || !isValidDateKey(draft.date)) return null;
     if (draftDayClosed) return [];
@@ -287,9 +289,13 @@ export default function AppointmentEditor({
       parseDateKey(draft.date),
       draftDuration,
       dayAppointments,
-      { startTime: windowStart, endTime: windowEnd },
+      {
+        startTime: windowStart,
+        endTime: windowEnd,
+        closedRanges: getClosedRangesForEmployee(closedDays, draft.employeeId),
+      },
     );
-  }, [appointments, appointment?.id, draft.date, draft.employeeId, draftDuration, draftDayClosed, windowStart, windowEnd]);
+  }, [appointments, appointment?.id, closedDays, draft.date, draft.employeeId, draftDuration, draftDayClosed, windowStart, windowEnd]);
 
   const phoneValue = draft.clientPhone.trim();
   const phoneInvalid = phoneValue !== '' && !isValidClientPhone(phoneValue);
@@ -465,13 +471,21 @@ export default function AppointmentEditor({
         || endTime !== liveAppointment.endTime;
 
       if (scheduleChanged) {
+        const closedRange = findOverlappingClosedRange(
+          date,
+          startTime,
+          durationMinutes,
+          getClosedRangesForEmployee(closedDays, employee.id),
+        );
         const scheduleWarning = !isBusinessDay(parseDateKey(date))
           ? 'El turno cae domingo, y el estudio está cerrado.'
-          : isDayClosed(settings.closedDays, date, employee.id)
+          : isDayClosed(closedDays, date, employee.id)
             ? 'El turno cae en un día cerrado: la web no ofrece turnos ese día.'
-            : !slotFitsWithinAvailabilityWindow(startTime, durationMinutes, availabilityWindow)
-              ? `El turno queda fuera del horario de atención (${availabilityWindow.startTime} a ${availabilityWindow.endTime}).`
-              : '';
+            : closedRange
+              ? `El turno cae en un horario cerrado (${closedRange.startTime} a ${closedRange.endTime}): la web no ofrece turnos en ese horario.`
+              : !slotFitsWithinAvailabilityWindow(startTime, durationMinutes, availabilityWindow)
+                ? `El turno queda fuera del horario de atención (${availabilityWindow.startTime} a ${availabilityWindow.endTime}).`
+                : '';
 
         if (scheduleWarning) {
           const proceed = await confirm({

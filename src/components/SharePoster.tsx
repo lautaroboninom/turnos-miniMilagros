@@ -118,7 +118,7 @@ export default function SharePoster({
                       {slot.status === 'booked' && (
                         <span
                           aria-hidden="true"
-                          className="pointer-events-none absolute -left-[3px] -right-[3px] top-1/2 h-[2px] -translate-y-1/2 -rotate-[9deg] rounded-full bg-[#ffd6df] shadow-[0_0_8px_rgba(255,214,223,0.55)]"
+                          className="pointer-events-none absolute -left-[3px] -right-[3px] top-1/2 h-[4px] -translate-y-1/2 -rotate-[9deg] rounded-full bg-[#ffd6df] shadow-[0_0_8px_rgba(255,214,223,0.55)]"
                         />
                       )}
                       <span className={SLOT_CLASSES[slot.status]}>{formatShareTimeLabel(slot.time)}</span>

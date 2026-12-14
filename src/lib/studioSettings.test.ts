@@ -108,23 +108,43 @@ describe('buildSettingsDocument', () => {
 
     expect(document.closedDays).toEqual([{ date: '2026-12-24' }, { date: '2026-12-26', employeeId: 'ana' }]);
   });
+
+  it('guarda los horarios cerrados con su horario', () => {
+    const document = buildSettingsDocument(baseSettings({
+      closedDays: [{ date: '2026-12-28', startTime: '14:00', endTime: '16:00' }],
+    }));
+
+    expect(document.closedDays).toEqual([{ date: '2026-12-28', startTime: '14:00', endTime: '16:00' }]);
+  });
 });
 
 describe('getEmployeeAvailabilityWindow', () => {
-  it('suma al horario los días cerrados del estudio y de esa empleada', () => {
+  it('suma al horario los días y horarios cerrados del estudio y de esa empleada', () => {
     const settings = baseSettings({
       availabilityStartTime: '09:00',
       availabilityEndTime: '18:00',
-      closedDays: [{ date: '2026-12-24' }, { date: '2026-12-26', employeeId: 'ana' }],
+      closedDays: [
+        { date: '2026-12-24' },
+        { date: '2026-12-26', employeeId: 'ana' },
+        { date: '2026-12-28', startTime: '14:00', endTime: '16:00' },
+        { date: '2026-12-29', employeeId: 'ana', startTime: '09:00', endTime: '11:00' },
+      ],
     });
 
     expect(getEmployeeAvailabilityWindow(settings, 'ana')).toEqual({
       startTime: '09:00',
       endTime: '18:00',
       closedDates: ['2026-12-24', '2026-12-26'],
+      closedRanges: [
+        { date: '2026-12-28', startTime: '14:00', endTime: '16:00' },
+        { date: '2026-12-29', startTime: '09:00', endTime: '11:00' },
+      ],
     });
-    expect(getEmployeeAvailabilityWindow(settings, 'milagros').closedDates).toEqual(['2026-12-24']);
-    expect(getEmployeeAvailabilityWindow(null, 'milagros').closedDates).toEqual([]);
+    expect(getEmployeeAvailabilityWindow(settings, 'milagros')).toMatchObject({
+      closedDates: ['2026-12-24'],
+      closedRanges: [{ date: '2026-12-28', startTime: '14:00', endTime: '16:00' }],
+    });
+    expect(getEmployeeAvailabilityWindow(null, 'milagros')).toMatchObject({ closedDates: [], closedRanges: [] });
   });
 });
 

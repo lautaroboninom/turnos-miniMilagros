@@ -42,6 +42,21 @@ export const formatTimeCompact = (time: string) => {
   return match[2] === '00' ? `${hours}hs` : `${hours}:${match[2]}`;
 };
 
+/** "14–16hs", "9:30–12hs", "14–16:30" */
+export const formatTimeRangeCompact = (startTime: string, endTime: string) => (
+  `${formatTimeCompact(startTime).replace(/hs$/, '')}–${formatTimeCompact(endTime)}`
+);
+
+/** "Ana", "Ana y Bea", "Ana, Bea y Caro" */
+export const joinWithAnd = (items: readonly string[]) => (
+  items.length <= 1 ? items.join('') : `${items.slice(0, -1).join(', ')} y ${items[items.length - 1]}`
+);
+
+/** "de 14:00 a 16:00", "de 10:00 a 12:00 y de 15:00 a 17:00" */
+export const formatTimeRangesLong = (ranges: readonly { startTime: string; endTime: string }[]) => (
+  joinWithAnd(ranges.map((range) => `de ${range.startTime} a ${range.endTime}`))
+);
+
 /** Acepta "1.500,50", "1,500.50", "1500.5" o "35". */
 export const parseLocalizedNumber = (value?: string | null) => {
   const trimmed = (value || '').trim().replace(/\s+/g, '');
